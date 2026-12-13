@@ -19,7 +19,7 @@
   "knowsAbout": ["Galgame", "视觉小说", "动漫OST", "二次元"]
 }
 </script>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://nskircwzcsmbkispshif.supabase.co https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https:; media-src 'self' blob: https://nskircwzcsmbkispshif.supabase.co; connect-src 'self' https://nskircwzcsmbkispshif.supabase.co; font-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; manifest-src 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://nskircwzcsmbkispshif.supabase.co https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; media-src 'self' blob: https://nskircwzcsmbkispshif.supabase.co; connect-src 'self' https://nskircwzcsmbkispshif.supabase.co; font-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; manifest-src 'self';">
 <link rel="canonical" href="https://jieneng10.github.io/personal-site/">
 <meta property="og:title" content="jieneng 的个人主页 — Galgame · 动漫OST · 视觉小说">
 <meta property="og:description" content="这里是jieneng的个人小站。喜欢在深夜推galgame、听动漫OST，信奉「优雅的文字即诗」。">
@@ -33,9 +33,9 @@
 <meta name="twitter:description" content="这里是jieneng的个人小站。喜欢在深夜推galgame、听动漫OST。">
 <link rel="alternate" type="application/rss+xml" title="jieneng RSS" href="feed.xml">
 <link rel="manifest" href="manifest.json">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+JP:wght@400;700&family=Zen+Kaku+Gothic+New:wght@400;700&display=swap">
+<link rel="preload" href="data/articles.json" as="fetch" crossorigin>
+<link rel="preload" href="data/i18n/zh-CN.json" as="fetch" crossorigin>
+<link rel="modulepreload" href="js/main.js">
 <link rel="stylesheet" href="css/variables.css">
 <link rel="stylesheet" href="css/layout.css">
 <link rel="stylesheet" href="css/components.css">
@@ -51,7 +51,7 @@
 
 <!-- Article Detail Modal -->
 <div class="modal-overlay hidden" id="articleModal" role="dialog" aria-modal="true" aria-labelledby="articleModalTitle">
-  <div class="modal" style="max-width:640px; max-height:85vh;">
+  <div class="modal">
     <div class="article-modal-header">
       <div>
         <div class="modal-title" id="articleModalTitle" style="margin-bottom:4px;"></div>
@@ -60,7 +60,7 @@
       <button class="panel-close" id="btnArticleModalClose" aria-label="关闭文章">✕</button>
     </div>
     <div id="articleModalTags" style="margin-bottom:16px;"></div>
-    <div id="articleModalContent" style="line-height:1.8;font-size:14px;color:var(--text-dim);"></div>
+    <div id="articleModalContent"></div>
   </div>
 </div>
 
@@ -68,10 +68,10 @@
 <div class="modal-overlay hidden" id="bgmModal" role="dialog" aria-modal="true" aria-labelledby="bgmModalTitle">
   <div class="modal">
     <div class="bgm-modal-header"><div class="modal-title" id="bgmModalTitle">🎵 音乐列表</div><button class="panel-close" id="btnBgmModalClose" aria-label="关闭音乐列表">✕</button></div>
-    <div class="drop-zone" id="bgmDropZone" style="padding:24px; margin-bottom:16px; border-radius:14px; cursor:pointer;">
-      <div style="font-size:24px; margin-bottom:6px;">+</div>
-      <div style="font-size:12px; color:var(--text-dim);">点击或拖拽添加音乐文件 (mp3/wav/ogg)</div>
-    </div>
+    <button type="button" class="drop-zone" id="bgmDropZone" style="padding:24px; margin-bottom:16px; border-radius:14px; cursor:pointer;">
+      <span style="display:block; font-size:24px; margin-bottom:6px;">+</span>
+      <span style="display:block; font-size:12px; color:var(--text-dim);">点击或拖拽添加音乐文件 (mp3/wav/ogg)</span>
+    </button>
     <ul class="bgm-playlist" id="bgmPlaylist"></ul>
   </div>
 </div>
@@ -124,79 +124,47 @@
 <!-- Content Panel -->
 <div class="content-panel open" id="contentPanel">
   <div class="panel-header">
-    <span class="panel-title" id="panelTitle" tabindex="-1">🏠 首页</span>
-    <button class="panel-close" id="panelClose" title="关闭面板">✕</button>
+    <span class="panel-title" id="panelTitle" tabindex="-1">首页</span>
+    <button class="panel-close" id="panelClose" title="关闭面板" aria-label="关闭面板">✕</button>
   </div>
   <div class="panel-body" id="panelBody">
 
     <!-- Section: Home -->
     <div class="panel-section active" id="sec-home">
       <div class="profile-card">
-        <div class="avatar-ring" id="avatarRing" title="点击更换头像">
-          <div class="avatar" id="avatarDisplay"></div>
-        </div>
-        <input type="file" id="avatarInput" accept="image/*" style="display:none;">
-        <div class="nickname" id="displayName">jieneng</div>
-        <div class="admin-badge hidden" id="adminBadge" style="display:none;" title="已登录为管理员">✦ 管理员</div>
-        <div class="signature">这里是jieneng的个人小站，推 galgame、听动漫 OST。</div>
-        <div class="skill-tags">
-          <span class="tag pink">Galgame</span>
-          <span class="tag purple">视觉小说</span>
-          <span class="tag blue">动漫OST</span>
-          <span class="tag green">二次元</span>
-        </div>
-        <div class="social-row">
-          <div class="social-links" id="socialLinks"></div>
-          <button class="social-edit-toggle" id="btnSocialEdit" title="编辑社交链接" aria-label="编辑社交链接" aria-controls="socialEditor" aria-expanded="false"><span aria-hidden="true">＋</span><span>社交链接</span></button>
-        </div>
-        <div class="social-editor" id="socialEditor">
-          <div class="social-editor-row">
-            <span class="social-editor-icon">⌨</span>
-            <input type="text" class="social-editor-input" id="settingSocialGitHub" placeholder="GitHub 链接">
-          </div>
-          <div class="social-editor-row">
-            <span class="social-editor-icon">💬</span>
-            <input type="text" class="social-editor-input" id="settingSocialQQ" placeholder="QQ 号或链接">
-          </div>
-          <div class="social-editor-row">
-            <span class="social-editor-icon">📺</span>
-            <input type="text" class="social-editor-input" id="settingSocialBilibili" placeholder="Bilibili 链接">
-          </div>
-          <div class="social-editor-row">
-            <span class="social-editor-icon">✉</span>
-            <input type="text" class="social-editor-input" id="settingSocialEmail" placeholder="Email">
-          </div>
-        </div>
-        <div class="intro-box" id="introText">
-          这里是jieneng的个人小站。喜欢在深夜推 galgame、听动漫 OST。<br>
-          信奉「优雅的文字即诗」，也相信每一部视觉小说都是一个世界。<br>
-          欢迎来到我的秘密基地 ✦
-        </div>
-        <!-- AI 声明 — 游戏公告风格弹窗 -->
-        <div class="announcement-overlay" id="announcementOverlay" style="display:none;">
-          <div class="announcement-card">
-            <div class="announcement-glow"></div>
-            <div class="announcement-header">✦ 公 告 ✦</div>
-            <div class="announcement-body">
-              本站内容由 AI 辅助生成，仅供娱乐参考。<br>
-              欢迎来到 jieneng 的秘密基地。
-            </div>
-            <button class="announcement-btn" id="btnAnnouncementClose">知 道 了</button>
-          </div>
-        </div>
-      </div>
-      <div class="home-explore" aria-label="探索本站">
-        <h2 class="home-explore-heading">从这里开始</h2>
-        <button class="home-explore-link" type="button" data-home-section="articles">
-          <span class="home-explore-copy"><strong>文章与笔记</strong><small>Galgame、音乐与视觉小说</small></span><span aria-hidden="true">↗</span>
+        <button class="avatar-ring" type="button" id="avatarRing" aria-label="更换头像" title="点击更换头像">
+          <span class="avatar" id="avatarDisplay"></span>
         </button>
+        <input type="file" id="avatarInput" accept="image/*" hidden>
+        <div class="identity">
+          <h1 class="nickname" id="displayName">jieneng</h1>
+          <div class="admin-badge hidden" id="adminBadge" style="display:none;" title="已登录为管理员">管理员</div>
+          <div class="skill-tags">Galgame <span>·</span> 视觉小说 <span>·</span> 动漫 OST</div>
+        </div>
+        <div class="signature">这并非对我的束缚，而是我对她的礼仪</div>
+        <div class="social-links" id="socialLinks"></div>
+      </div>
+      <section id="homeReading" aria-label="文章推荐" aria-busy="true">
+        <div id="homeFeature"><p class="reading-empty">正在加载文章…</p></div>
+        <div class="reading-head">
+          <h2 id="recentHeading">最近更新</h2>
+          <button class="home-explore-link" type="button" data-home-section="articles">全部文章 <span aria-hidden="true">→</span></button>
+        </div>
+        <div id="homeRecent"></div>
+      </section>
+      <div class="home-explore" aria-label="探索本站">
         <button class="home-explore-link" type="button" data-home-section="news">
-          <span class="home-explore-copy"><strong>二次元资讯</strong><small>追踪正在发生的新故事</small></span><span aria-hidden="true">↗</span>
+          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h13v14H5a2 2 0 0 1-2-2V5h1Zm13 4h4v8a2 2 0 0 1-2 2h-2M7 10h6m-6 4h4"/></svg>二次元资讯
         </button>
         <button class="home-explore-link" type="button" data-home-section="comments">
-          <span class="home-explore-copy"><strong>留言板</strong><small>留下你喜欢的一部作品</small></span><span aria-hidden="true">↗</span>
+          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14a3 3 0 0 1-3 3H9l-5 4V6a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3zM9 8h7m-7 4h4"/></svg>留言板
         </button>
       </div>
+      <details class="home-about">
+        <summary>关于我</summary>
+        <div class="intro-box" id="introText"></div>
+      </details>
+      <p class="home-note">本站内容由 AI 辅助生成，仅供娱乐参考。</p>
     </div>
 
     <!-- Section: Comments (留言板) -->
@@ -211,7 +179,7 @@
           <textarea id="commentInput" class="comment-textarea" placeholder="说点什么吧 ✦" rows="3" maxlength="2000"></textarea>
           <div class="comment-form-footer">
             <span class="comment-hint">登录后自动发布，游客评论需审核</span>
-            <button type="submit" class="comment-submit-btn" id="btnCommentSubmit">发 送</button>
+            <button type="submit" class="comment-submit-btn" id="btnCommentSubmit" disabled>发 送</button>
           </div>
         </form>
       </div>
@@ -223,16 +191,16 @@
         <div class="auth-card">
           <h2>✦ 登录 ✦</h2>
           <p>登录后解锁云同步和文件上传</p>
-          <form onsubmit="return false">
+          <form id="loginForm">
           <!-- 无障碍：密码表单应有用户名域 -->
           <input type="text" id="loginUsername" name="username" autocomplete="username" style="display:none;" aria-hidden="true">
-          <div class="auth-error" id="loginError"></div>
+          <div class="auth-error" id="loginError" role="alert"></div>
           <label for="loginEmail" class="sr-only">邮箱</label>
           <input type="email" class="auth-input" id="loginEmail" placeholder="邮箱" autocomplete="email">
           <label for="loginPassword" class="sr-only">密码</label>
           <input type="password" class="auth-input" id="loginPassword" placeholder="密码" autocomplete="current-password">
           <div class="auth-actions">
-            <button id="btnLogin" class="auth-btn-primary">登录</button>
+            <button type="submit" id="btnLogin" class="auth-btn-primary">登录</button>
           </div>
           </form>
           <div class="auth-footer">
@@ -244,10 +212,10 @@
 
     <!-- Section: Articles -->
     <div class="panel-section" id="sec-articles">
-      <input type="text" class="article-search" id="articleSearch" placeholder="🔍 搜索文章...">
+      <input type="text" class="article-search" id="articleSearch" placeholder="搜索文章" aria-label="搜索文章">
       <div class="view-toggle" id="viewToggle">
-        <span class="view-option active" data-view="cards">▦ 卡片</span>
-        <span class="view-option" data-view="timeline">⟐ 时间线</span>
+        <button type="button" class="view-option active" data-view="cards" aria-pressed="true">卡片</button>
+        <button type="button" class="view-option" data-view="timeline" aria-pressed="false">时间线</button>
       </div>
       <div class="filter-bar" id="filterBar"></div>
       <div class="article-grid" id="articleGrid"></div>
@@ -263,13 +231,13 @@
         </div>
         <div class="storage-info">
           <span id="storageText">已使用 0 B</span>
-          <span>📁 本地文件</span>
+          <span>云端文件</span>
         </div>
         <div class="storage-bar"><div class="storage-bar-fill" id="storageBar" style="width:0%"></div></div>
         <div class="file-list" id="fileList">
           <div class="empty-state">
             <div class="empty-state-icon">📂</div>
-            <div>还没有文件，上传一些吧~</div>
+            <div>正在加载文件…</div>
           </div>
         </div>
       </div>
@@ -301,7 +269,7 @@
 
         <div class="settings-group auth-only" style="display:none;">
           <div class="settings-group-title">🔐 账号安全</div>
-          <form onsubmit="return false">
+          <form id="passwordForm">
           <!-- 无障碍：密码表单应有用户名域，浏览器自动填充需要 -->
           <input type="text" id="passwordChangeUsername" name="username" autocomplete="username" style="display:none;" aria-hidden="true">
           <div class="setting-row">
@@ -321,7 +289,7 @@
 	            <input type="password" class="setting-input" id="settingChangePassword" placeholder="新密码（至少6位）" style="width:180px;" autocomplete="new-password">
           </div>
           <div class="setting-row" style="justify-content:flex-end;">
-            <button id="btnChangePassword" style="padding:6px 16px;border-radius:8px;background:var(--accent);color:#fff;border:none;cursor:pointer;font-size:13px;">更新密码</button>
+            <button type="submit" id="btnChangePassword" style="padding:6px 16px;border-radius:8px;background:var(--accent);color:#fff;border:none;cursor:pointer;font-size:13px;">更新密码</button>
           </div>
           </form>
         </div>
@@ -361,6 +329,25 @@
           <div class="setting-row">
             <div><div class="setting-label">自我介绍</div></div>
             <textarea class="setting-input" id="settingIntro" placeholder="写一段自我介绍..." rows="3" style="width:250px; text-align:left; resize:vertical;"></textarea>
+          </div>
+          <button class="social-edit-toggle" id="btnSocialEdit" title="编辑社交链接" aria-label="编辑社交链接" aria-controls="socialEditor" aria-expanded="false"><span aria-hidden="true">＋</span><span>社交链接</span></button>
+          <div class="social-editor" id="socialEditor">
+            <div class="social-editor-row">
+              <span class="social-editor-icon">⌨</span>
+              <input type="text" class="social-editor-input" id="settingSocialGitHub" placeholder="GitHub 链接">
+            </div>
+            <div class="social-editor-row">
+              <span class="social-editor-icon">💬</span>
+              <input type="text" class="social-editor-input" id="settingSocialQQ" placeholder="QQ 号或链接">
+            </div>
+            <div class="social-editor-row">
+              <span class="social-editor-icon">📺</span>
+              <input type="text" class="social-editor-input" id="settingSocialBilibili" placeholder="Bilibili 链接">
+            </div>
+            <div class="social-editor-row">
+              <span class="social-editor-icon">✉</span>
+              <input type="text" class="social-editor-input" id="settingSocialEmail" placeholder="Email">
+            </div>
           </div>
         </div>
 
@@ -467,15 +454,16 @@
 <input type="file" id="wallpaperInput" accept="image/*" style="display:none;">
 
 <!-- Anime News Trigger -->
-<button class="news-trigger" id="btnNewsToggle" title="二次元资讯" aria-label="二次元资讯">
+<button class="news-trigger" id="btnNewsToggle" aria-controls="newsSidebar" title="二次元资讯" aria-label="二次元资讯">
   <span class="news-trigger-text">资 讯</span>
 </button>
 
 <!-- Anime News Sidebar -->
-<div class="news-sidebar" id="newsSidebar" tabindex="-1">
+<div class="news-sidebar" role="region" aria-labelledby="newsHeaderDate" id="newsSidebar" tabindex="-1" inert>
   <div class="news-header">
     <span class="news-header-date" id="newsHeaderDate"></span>
-    <button class="news-refresh-btn" id="btnNewsRefresh" title="刷新">⟳</button>
+    <button class="news-refresh-btn" id="btnNewsRefresh" aria-label="刷新资讯" title="刷新">⟳</button>
+    <button class="panel-close" type="button" id="btnCloseNews" aria-label="关闭资讯">✕</button>
   </div>
   <div class="news-body" id="newsList">
     <div class="news-empty">加载中...</div>
@@ -484,10 +472,10 @@
 
 <!-- BGM Player -->
 <div class="bgm-player" id="bgmPlayer">
-  <button class="bgm-btn" id="bgmPrev" title="上一首">⏮</button>
+  <button class="bgm-btn" id="bgmPrev" aria-label="上一首" title="上一首"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M18 5 8 12l10 7z"/></svg></button>
   <button class="bgm-btn" id="bgmPlay" title="播放">▶</button>
-  <button class="bgm-btn" id="bgmNext" title="下一首">⏭</button>
-  <span class="bgm-track-name" id="bgmTrackName">未添加曲目</span>
+  <button class="bgm-btn" id="bgmNext" aria-label="下一首" title="下一首"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M6 5l10 7-10 7z"/></svg></button>
+  <span class="bgm-track-name" id="bgmTrackName">音乐</span>
   <span class="bgm-time" id="bgmCurrentTime">0:00</span>
   <span class="bgm-time" style="color:var(--text-dim);">/</span>
   <span class="bgm-time" id="bgmDuration">0:00</span>
@@ -495,30 +483,14 @@
     <div class="bgm-progress-bar" id="bgmProgressBar"></div>
   </div>
   <input type="range" class="bgm-volume" id="bgmVolume" min="0" max="100" value="40" title="音量">
-  <button class="bgm-playlist-btn" id="bgmPlaylistBtn" title="播放列表">☰</button>
+  <button class="bgm-playlist-btn" id="bgmPlaylistBtn" aria-label="播放列表" title="播放列表">☰</button>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" defer></script>
+<script id="supabaseSDK" src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" async></script>
 <script src="js/shared.js" defer></script>
 <script src="js/supabase.js" defer></script>
 <script src="js/marked.min.js" defer></script>
 
-<!-- ESM modules (imported by main.js, bundled by esbuild in production) -->
-<script type="module" src="js/config.mjs"></script>
-<script type="module" src="js/event-bus.mjs"></script>
-<script type="module" src="js/cache.mjs"></script>
-<script type="module" src="js/supabase.mjs"></script>
-<script type="module" src="js/i18n.js"></script>
-<script type="module" src="js/sakura.js"></script>
-<script type="module" src="js/anime-news.js"></script>
-<script type="module" src="js/articles.js"></script>
-<script type="module" src="js/wallpaper.js"></script>
-<script type="module" src="js/bgm.js"></script>
-<script type="module" src="js/cloud.js"></script>
-<script type="module" src="js/admin.js"></script>
-<script type="module" src="js/settings.js"></script>
-<script type="module" src="js/nav.js"></script>
-<script type="module" src="js/comments.js"></script>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

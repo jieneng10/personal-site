@@ -30,17 +30,10 @@
 // 常量 & 模块级变量（模块作用域，外部不可直接访问）
 // ---------------------------------------------------------------
 
-/** 桌面端最大花瓣数量 */
-var MAX_PETALS = 40;
-
-/**
- * 移动端最大花瓣数量
- *
- * 【为什么是 15】
- *   移动端 GPU 性能有限，40 片花瓣在低端设备上可能掉帧明显。
- *   15 片在视觉上仍有足够密度，同时把每帧绘制开销控制在 <2ms。
- */
-var MOBILE_MAX = 15;
+var MAX_PETALS = 32;
+var MOBILE_MAX = 12;
+var lastFrame = 0;
+var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 /** 活动花瓣数组，每个元素是 randomPetal() 返回的对象 */
 var petals = [];
@@ -57,7 +50,7 @@ var ctx;
 
 /**
  * 是否启用樱花动画。
- * 初始化时若检测到 prefers-reduced-motion 则自动设为 false。
+ * 系统减少动态效果偏好会暂停动画，不覆盖用户的开关。
  * settings.js 设置面板可切换此值，切换后调用 window.tickSakura() 恢复动画。
  */
 window.sakuraEnabled = true;
@@ -138,8 +131,8 @@ function randomPetal(canvasW, startY) {
  * 【调用者】
  *   tickSakura() — 每帧对每片活动花瓣调用一次
  */
-function drawPetal(ctx, p) {
-  var x = p.x, y = p.y, size = p.size, rotation = p.rotation, opacity = p.opacity;
+function drawPetal(ctx, p, fade) {
+  var x = p.x, y = p.y, size = p.size, rotation = p.rotation, opacity = p.opacity * fade;
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(rotation);
@@ -193,27 +186,32 @@ function drawPetal(ctx, p) {
  *   但恢复时可能积压多帧。主动检测 document.hidden 可以立即停止，
  *   并通过 visibilitychange 事件精准恢复，避免不必要的 CPU 消耗。
  */
-function tickSakura() {
-  // 用户关闭了樱花动画 → 清空 ID 并退出
-  if (!window.sakuraEnabled) { window.sakuraAnimId = null; return; }
-  // 防护: prefers-reduced-motion 时 initSakura 早退，canvas/ctx 未初始化
+function tickSakura(time) {
   if (!canvas || !ctx) return;
-  // B-16: 页面不可见或 canvas 被隐藏时暂停动画循环
-  if (document.hidden || (canvas.style.display === 'none')) {
+  if (!window.sakuraEnabled || reducedMotion.matches || document.hidden || canvas.style.display === 'none') {
+    if (window.sakuraAnimId != null) cancelAnimationFrame(window.sakuraAnimId);
     window.sakuraAnimId = null;
+    lastFrame = 0;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     return;
   }
-  // 注册下一帧 —— 必须在所有 early return 之后，确保只在需要时继续循环
+  if (time === undefined && window.sakuraAnimId != null) return;
   window.sakuraAnimId = requestAnimationFrame(tickSakura);
+  if (time === undefined) return;
 
   var w = canvas.width;
   var h = canvas.height;
+  // 按真实时间推进，避免高刷新率屏幕上花瓣飘落速度翻倍。
+  var elapsed = lastFrame ? time - lastFrame : 1000 / 30;
+  if (elapsed < 32) return;
+  lastFrame = time;
+  var step = Math.min(elapsed, 66) / (1000 / 60);
   // 每帧清空画布，准备新的绘制
   ctx.clearRect(0, 0, w, h);
 
   // 移动端/桌面端使用不同花瓣上限
-  var isMobile = w < 540;
-  var maxP = isMobile ? MOBILE_MAX : MAX_PETALS;
+  var maxP = w <= 540 ? MOBILE_MAX : MAX_PETALS;
+  if (petals.length > maxP) petals.length = maxP;
 
   // 按 35% 概率补充新花瓣，直到达到上限
   if (petals.length < maxP && Math.random() < 0.35) {
@@ -225,17 +223,15 @@ function tickSakura() {
     var p = petals[i];
 
     // 更新位置
-    p.y += p.speed;                                      // 下落
-    p.x += p.drift + Math.sin(p.y * 0.02) * 0.3;        // 水平漂移 + 正弦摆动
-    p.rotation += p.rotSpeed;                            // 自转
+    p.y += p.speed * step;
+    p.x += (p.drift + Math.sin(p.y * 0.02) * 0.3) * step;
+    p.rotation += p.rotSpeed * step;
 
     // 淡入淡出：顶部入场时逐渐显现，底部离场时逐渐消失
     // 避免花瓣在边界突然出现/消失
     var fadeIn = Math.min(1, (p.y + 20) / 80);
     var fadeOut = 1 - Math.max(0, (p.y - h + 80) / 100);
-    p.opacity = Math.min(p.opacity, fadeIn * fadeOut);
-
-    drawPetal(ctx, p);
+    drawPetal(ctx, p, Math.max(0, fadeIn * fadeOut));
 
     // 移出边界的花瓣：销毁
     if (p.y > h + 30 || p.x < -30 || p.x > w + 30) {
@@ -258,71 +254,23 @@ function resizeSakura() {
   canvas.height = window.innerHeight;
 }
 
-/**
- * 初始化樱花动画系统。
- *
- * 【它做什么】
- *   1. 检测用户系统是否开启了 reduced-motion（尊重无障碍偏好）
- *   2. 获取 Canvas 元素和 2D 上下文
- *   3. 设置 Canvas 尺寸并监听窗口 resize
- *   4. 生成初始花瓣池（预填充到上限）
- *   5. 启动动画循环
- *
- * 【副作用】
- *   - 可能设置 window.sakuraEnabled = false（reduced-motion 时）
- *   - 赋值模块级 canvas / ctx 变量
- *   - 往 window 注册 resize 事件监听
- *
- * 【调用者】
- *   页面加载时由 main.js 或 HTML 内联脚本调用 window.initSakura()
- *
- * 【为什么 reduced-motion 时直接 return 而不初始化 Canvas】
- *   避免不必要的 DOM 操作和事件绑定。此时 canvas/ctx 保持 undefined，
- *   tickSakura() 的防护检查会安全跳过，不会有任何绘制。
- */
+// 监听系统偏好变化和标签页显隐。重复初始化不生成第二条动画循环。
 function initSakura() {
-  // 尊重用户系统的 reduced-motion 偏好
-  var prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (prefersReduced) {
-    window.sakuraEnabled = false;
-    return;
-  }
+  if (canvas) return;
   canvas = document.getElementById('sakuraCanvas');
+  if (!canvas) return;
   ctx = canvas.getContext('2d');
+  if (!ctx) return;
   resizeSakura();
   window.addEventListener('resize', resizeSakura);
-
-  // 预填充初始花瓣：均匀分布在 Canvas 垂直范围内
-  // （避免启动时从零开始，导致前几秒画面太空）
-  var w = canvas.width;
-  var h = canvas.height;
-  var isMobile = w < 540;
-  var count = isMobile ? MOBILE_MAX : MAX_PETALS;
+  var count = canvas.width <= 540 ? MOBILE_MAX : MAX_PETALS;
   for (var i = 0; i < count; i++) {
-    petals.push(randomPetal(w, Math.random() * h));
+    petals.push(randomPetal(canvas.width, Math.random() * canvas.height));
   }
-  // 启动动画循环
-  window.tickSakura();
+  document.addEventListener('visibilitychange', function() { tickSakura(); });
+  reducedMotion.addEventListener?.('change', function() { tickSakura(); });
+  tickSakura();
 }
-
-// ---------------------------------------------------------------
-// 页面可见性变化监听
-// ---------------------------------------------------------------
-
-/**
- * 当用户切回标签页时自动恢复动画。
- *
- * 【为什么需要这个】
- *   浏览器在标签页不可见时会暂停 requestAnimationFrame。
- *   切回来时 sakuraAnimId 已是 null（tickSakura 在检测到 hidden 时会停止）。
- *   这里监听 visibilitychange，页面重新可见 + 用户未关闭动画 → 恢复循环。
- */
-// B-16: 页面重新可见时恢复动画
-document.addEventListener('visibilitychange', function() {
-  if (!document.hidden && window.sakuraEnabled && !window.sakuraAnimId) {
-    window.tickSakura();
-  }
-});
 
 // ---------------------------------------------------------------
 // window 导出（向后兼容）

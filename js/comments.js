@@ -62,6 +62,9 @@ async function fetchComments(articleId) {
     query.is('article_id', null); // 留言板：article_id IS NULL
   }
 
+  if (typeof query.abortSignal === 'function' && window.AbortSignal?.timeout) {
+    query.abortSignal(window.AbortSignal.timeout(10000));
+  }
   const { data, error } = await query;
   if (error) throw error;
   if (!Array.isArray(data)) throw new Error('评论服务未返回数据');
@@ -235,7 +238,9 @@ async function renderComments() {
     _comments = [];
     _commentsLoaded = false;
     console.warn('[comments] 加载评论失败:', e);
-    container.innerHTML = '<div class="comment-empty">' + tSync(!sb ? 'comments.offline' : 'comments.loadFailed') + '</div>';
+    container.innerHTML = '<div class="comment-empty" role="status">' +
+      tSync(!sb ? 'comments.offline' : 'comments.loadFailed') +
+      '<button type="button" data-retry-comments>' + tSync('comments.retry') + '</button></div>';
     _loading = false;
     return;
   }
@@ -256,12 +261,19 @@ function bindCommentsEvents() {
     e.preventDefault();
     const textarea = document.getElementById('commentInput');
     if (!textarea) return;
-    const ok = await submitComment(textarea.value, _articleId, _replyTo);
-    if (ok) {
-      textarea.value = '';
-      _replyTo = null;
-      updateReplyIndicator();
-      renderComments();
+    const button = form.querySelector('button[type="submit"]');
+    if (button?.disabled) return;
+    const text = textarea.value;
+    if (button) button.disabled = true;
+    try {
+      if (await submitComment(text, _articleId, _replyTo)) {
+        if (textarea.value === text) textarea.value = '';
+        _replyTo = null;
+        updateReplyIndicator();
+        renderComments();
+      }
+    } finally {
+      if (button) button.disabled = false;
     }
   });
 
@@ -269,6 +281,10 @@ function bindCommentsEvents() {
   const list = document.getElementById('commentsList');
   if (list) {
     list.addEventListener('click', async function(e) {
+      if (e.target.closest('[data-retry-comments]')) {
+        await renderComments();
+        return;
+      }
       // 回复按钮
       const replyBtn = e.target.closest('[data-reply-to]');
       if (replyBtn) {
@@ -323,11 +339,7 @@ export async function initComments(articleId) {
   await renderComments();
 }
 
-// 页面启动后自动初始化留言板
-on('init:ready', function() {
-  initComments(null); // null = 留言板首页（非文章内评论区）
-});
-
+// 首次打开时由入口初始化，后续登录刷新内容。
 // 登录成功时自动刷新评论
 on('auth:login', function() {
   renderComments();

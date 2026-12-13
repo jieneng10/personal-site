@@ -147,7 +147,6 @@
     width: 92%; padding: 18px 14px; border-radius: 16px;
   }
   .modal-title { font-size: 15px; }
-  #articleModalContent { font-size: 13px !important; line-height: 1.7 !important; }
   #articleModalContent h2 { font-size: 16px; margin: 14px 0 6px; }
   #articleModalContent h3 { font-size: 14px; margin: 10px 0 4px; }
   #articleModalCover { max-height: 160px !important; border-radius: 8px !important; }
@@ -276,12 +275,6 @@
   .news-card:active { opacity: 0.7; transform: scale(0.98); }
   .news-card-title { font-size: 13px; }
   .news-card-summary { font-size: 11px; }
-
-  /* ---- Announcement ---- */
-  .announcement-card { padding: 20px 18px 16px; max-width: 240px; }
-  .announcement-header { font-size: 13px; letter-spacing: 2px; }
-  .announcement-body { font-size: 11px; }
-  .announcement-btn { font-size: 11px; padding: 6px 24px; }
 
   /* ---- Skeleton ---- */
   .skeleton-card { padding: 14px; border-radius: 12px; }

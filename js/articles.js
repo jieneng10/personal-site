@@ -18,7 +18,7 @@
 //   - 读取 window.EventBus（跨模块事件总线，来自 event-bus.js）
 //   - 调用 window.marked（Markdown 解析库，第三方 CDN 加载）
 //   - 向 window 导出：loadArticles, renderArticles, renderFilters, setFilter,
-//     openArticleDetail, openArticleDetail, closeArticleModal, sanitizeHtml,
+//     openArticleDetail, openArticleById, closeArticleModal, sanitizeHtml,
 //     bindSubmitEvents, _invalidateArticleCache
 //
 // 【为什么现在是 ESM】
@@ -52,7 +52,7 @@ var articles = [];
  * id → 完整文章记录 的映射表，用于 Modal 详情展示。
  * key 为文章 id（number），value 为 Supabase/article.json 的原始行数据。
  */
-var _articleMap = {};
+var _articleMap = Object.create(null);
 
 // =========================================================================
 // 数据获取层（由 createCache 包装）
@@ -100,8 +100,7 @@ var _articleMap = {};
  */
 async function _fetchArticleData() {
   var merged = [];
-  var seenIds = {};
-  var map = {};
+  var map = Object.create(null);
 
   // 1. Supabase (published articles only)
   if (sb && window._isLoggedIn) {
@@ -114,7 +113,6 @@ async function _fetchArticleData() {
 
       if (!result.error && result.data) {
         result.data.forEach(function(a) {
-          seenIds[a.id] = true;
           map[a.id] = a;
           merged.push(a);
         });
@@ -125,11 +123,10 @@ async function _fetchArticleData() {
   // 2. Local JSON (fallback — skip ids already from Supabase)
   try {
     var res = await fetch('data/articles.json');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     var all = await res.json();
-    var fromLocal = window._isLoggedIn ? all : all.filter(function(a) { return a.public !== false; });
-    fromLocal.forEach(function(a) {
-      if (!seenIds[a.id]) {
-        seenIds[a.id] = true;
+    all.forEach(function(a) {
+      if (a && a.public === true && !map[a.id]) {
         map[a.id] = a;
         merged.push(a);
       }
@@ -146,10 +143,10 @@ async function _fetchArticleData() {
   // 4. Normalise to DTOs + extract tags
   var articleList = merged.map(function(a) {
     return {
-      id: a.id, title: a.title,
+      id: a.id, title: a.title || '', public: a.public === true,
       date: (a.created_at || a.date || '').slice(0, 10),
-      excerpt: a.excerpt, tags: a.tags || [],
-      url: a.url, cover: a.cover, recommended: a.recommended, spoiler: a.spoiler,
+      excerpt: a.excerpt || '', tags: a.tags || [],
+      url: safeReadingUrl(a.url), cover: a.cover, recommended: a.recommended, spoiler: a.spoiler,
     };
   });
   var tagList = ['全部'].concat(Array.from(new Set(articleList.flatMap(function(a) { return a.tags; }))));
@@ -172,6 +169,7 @@ async function _fetchArticleData() {
 var _articleCache = createCache
   ? createCache(_fetchArticleData, 300000)
   : null;
+var _articleLoadSeq = 0;
 
 // =========================================================================
 // Public API —— loadArticles / invalidateArticleCache
@@ -206,30 +204,24 @@ var _articleCache = createCache
  *   - 修改 articles、allTags、_articleMap（模块状态）
  *   - 修改 DOM：骨架屏 → 筛选栏 + 文章列表
  *
- * 【为什么 loadArticles 被重新赋值（装饰器模式）】
- *   原函数逻辑不变，但需要确保 bindArticleDelegation 在首次加载时执行一次。
- *   通过包装函数实现：首次调用时先绑定事件委托，再执行原逻辑。
- *   后续调用跳过事件绑定（_articleDelegationBound 标记已绑定）。
  */
 async function loadArticles() {
-  showSkeleton();
+  var seq = ++_articleLoadSeq;
+  bindSearchEvents();
+  if (!articles.length) showSkeleton();
 
-  if (!_articleCache) {
-    // Fallback: no createCache available → fetch directly
-    var data = await _fetchArticleData();
-    articles = data.articles;
-    allTags = data.tags;
-    _articleMap = data.map;
-  } else {
-    var cached = await _articleCache.get();
-    articles = cached.articles;
-    allTags = cached.tags;
-    _articleMap = cached.map;
-  }
+  var data = await (_articleCache ? _articleCache.get() : _fetchArticleData());
+  // 登录状态改变或新请求已启动时，不让旧请求重写列表和详情。
+  if (seq !== _articleLoadSeq) return;
+  articles = data.articles;
+  allTags = data.tags;
+  _articleMap = data.map;
+  if (!allTags.includes(activeFilter)) activeFilter = '全部';
 
   renderFilters();
   renderArticles();
-  bindSearchEvents();
+  window.renderHomeReading?.(articles.filter(a => a.public === true));
+  window.EventBus?.emit('articles:loaded');
 }
 
 /**
@@ -247,8 +239,9 @@ async function loadArticles() {
  *   防止陈旧数据残留在模块变量中。
  */
 function invalidateArticleCache() {
+  ++_articleLoadSeq;
   if (_articleCache) { _articleCache.invalidate(); }
-  else { articles = []; allTags = []; _articleMap = {}; }
+  else { articles = []; allTags = []; _articleMap = Object.create(null); }
 }
 
 // =========================================================================
@@ -354,9 +347,9 @@ async function deleteArticle(id) {
       return;
     }
     showToast(tSync('articles.deleted'), 'success');
-    invalidateArticleCache();
-    loadArticles();
-    if (typeof window.EventBus !== 'undefined') window.EventBus.emit('cache:invalidate:articles');
+    if (_openArticleId === id) closeArticleModal();
+    if (window.EventBus) window.EventBus.emit('cache:invalidate:articles');
+    else { invalidateArticleCache(); await loadArticles(); }
   } catch (e) { console.warn('[articles] 删除文章失败:', e); showToast(tSync('articles.deleteFailed'), 'warn'); }
 }
 
@@ -433,7 +426,7 @@ function renderArticles() {
     grid.style.display = '';
     timeline.style.display = 'none';
     if (filtered.length === 0) {
-      grid.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📝</div><div>' + tSync('articles.emptyTag') + '</div></div>';
+      grid.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📝</div><div>' + (searchQuery ? '没有找到匹配的文章' : '暂无文章') + '</div></div>';
       return;
     }
     grid.innerHTML = filtered.map(function(a) {
@@ -461,7 +454,7 @@ function renderArticles() {
     timeline.classList.add('active');
     timeline.style.display = '';
     if (filtered.length === 0) {
-      timeline.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📝</div><div>' + tSync('articles.emptyTag') + '</div></div>';
+      timeline.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📝</div><div>' + (searchQuery ? '没有找到匹配的文章' : '暂无文章') + '</div></div>';
       return;
     }
     var byYear = {};
@@ -495,7 +488,7 @@ function renderArticles() {
  * renderFilters —— 渲染标签筛选栏。
  *
  * 【它做什么】
- *   将 allTags 渲染为 .filter-tag span，当前选中的标签添加 .selected 类。
+ *   将 allTags 渲染为 .filter-tag button，当前选中的标签添加 .selected 类。
  *
  * 【输入】
  *   无。依赖闭包 allTags、activeFilter。
@@ -512,9 +505,17 @@ function renderArticles() {
  */
 function renderFilters() {
   var bar = document.getElementById('filterBar');
-  bar.innerHTML = allTags.map(function(t) {
-    return '<span class="filter-tag' + (t === activeFilter ? ' selected' : '') + '" data-filter="' + escHtml(t) + '">' + escHtml(t) + '</span>';
-  }).join('');
+  const restoreFocus = bar.contains(document.activeElement);
+  bar.replaceChildren(...allTags.map(tag => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'filter-tag' + (tag === activeFilter ? ' selected' : '');
+    button.dataset.filter = tag;
+    button.setAttribute('aria-pressed', String(tag === activeFilter));
+    button.textContent = tag;
+    return button;
+  }));
+  if (restoreFocus) bar.querySelector('.selected')?.focus({ preventScroll: true });
 }
 
 /**
@@ -575,8 +576,10 @@ function bindSearchEvents() {
       var opt = e.target.closest('.view-option');
       if (!opt) return;
       articleView = opt.dataset.view;
-      toggle.querySelectorAll('.view-option').forEach(function(o) { o.classList.remove('active'); });
-      opt.classList.add('active');
+      toggle.querySelectorAll('.view-option').forEach(function(o) {
+        o.classList.toggle('active', o === opt);
+        o.setAttribute('aria-pressed', String(o === opt));
+      });
       renderArticles();
     });
   }
@@ -585,6 +588,11 @@ function bindSearchEvents() {
 // =========================================================================
 // SEO Meta helpers —— 打开/关闭文章 Modal 时更新页面 title 和 og 标签
 // =========================================================================
+
+var siteTitle = document.title;
+var siteMetadata = Array.from(document.querySelectorAll(
+  'meta[name="description"], meta[property="og:description"], meta[name="twitter:description"], meta[property="og:image"]'
+), el => [el, el.content]);
 
 /**
  * updateMetaForArticle —— 根据文章内容更新页面 SEO meta 标签。
@@ -630,19 +638,8 @@ function updateMetaForArticle(a) {
  *   closeArticleModal()
  */
 function restoreMetaDefaults() {
-  document.title = 'jieneng — Galgame · 动漫OST · 视觉小说';
-
-  var defaults = {
-    'meta[name="description"]':          '这里是jieneng的个人小站。喜欢在深夜推galgame、听动漫OST，信奉「优雅的文字即诗」。',
-    'meta[property="og:description"]':    '这里是jieneng的个人小站。喜欢在深夜推galgame、听动漫OST，信奉「优雅的文字即诗」。',
-    'meta[name="twitter:description"]':   '这里是jieneng的个人小站。喜欢在深夜推galgame、听动漫OST。',
-    'meta[property="og:image"]':          'https://jieneng10.github.io/personal-site/static/images/default-avatar.png'
-  };
-
-  for (var selector in defaults) {
-    var el = document.querySelector(selector);
-    if (el) el.setAttribute('content', defaults[selector]);
-  }
+  document.title = siteTitle;
+  for (var [el, content] of siteMetadata) el.content = content;
 }
 
 // =========================================================================
@@ -651,6 +648,50 @@ function restoreMetaDefaults() {
 
 var _articleModalReturnFocus = null;
 var _openArticleId = null;
+
+function safeReadingUrl(raw) {
+  try {
+    var url = new URL(raw);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : '';
+  } catch (e) { return ''; }
+}
+
+// 文章和资讯共用弹窗，首次打开任一类型时都能创建原文链接。
+function setReadingLink(raw, label) {
+  var url = safeReadingUrl(raw);
+  var wrap = document.getElementById('articleModalLinkWrap');
+  if (!url) {
+    if (wrap) wrap.remove();
+    return;
+  }
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'articleModalLinkWrap';
+    wrap.style.cssText = 'margin-top:20px;text-align:center;';
+    document.getElementById('articleModalContent').after(wrap);
+  }
+  var link = document.createElement('a');
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.className = 'modal-link-btn';
+  link.textContent = label;
+  wrap.replaceChildren(link);
+}
+
+function showReadingModal(trigger, articleId = null) {
+  var modal = document.getElementById('articleModal');
+  var active = document.activeElement;
+  _articleModalReturnFocus = trigger && trigger.isConnected ? trigger :
+    (active && active !== document.body && !modal.contains(active) ? active : null);
+  _openArticleId = articleId;
+  syncArticleModalDeleteButton();
+  modal.classList.remove('hidden');
+  modal.querySelector('.modal').scrollTop = 0;
+  var close = document.getElementById('btnArticleModalClose');
+  close.setAttribute('aria-label', articleId === null ? '关闭资讯详情' : '关闭文章');
+  close.focus({ preventScroll: true });
+}
 
 function syncArticleModalDeleteButton() {
   var existingDel = document.getElementById('modalDeleteArticle');
@@ -661,8 +702,8 @@ function syncArticleModalDeleteButton() {
   delBtn.id = 'modalDeleteArticle';
   delBtn.className = 'inline-delete-btn';
   delBtn.title = '删除此文章';
-  delBtn.textContent = '✕';
-  delBtn.style.cssText = 'margin-right:8px;';
+  delBtn.textContent = '删除';
+  delBtn.setAttribute('aria-label', '删除此文章');
   delBtn.onclick = function(e) { e.stopPropagation(); deleteArticle(_openArticleId); };
   var closeBtn = document.getElementById('btnArticleModalClose');
   if (closeBtn && closeBtn.parentNode) closeBtn.parentNode.insertBefore(delBtn, closeBtn);
@@ -684,11 +725,11 @@ function syncArticleModalDeleteButton() {
  *   trigger — 可选，打开详情的文章标题元素，用于关闭后恢复焦点
  *
  * 【输出】
- *   无。
+ *   成功打开时返回 true，指定文章尚不可用时返回 false。
  *
  * 【调用者】
  *   文章卡片/时间线条目的 click 事件委托（在 bindArticleDelegation 中）。
- *   也通过 window.openArticleDetail / window.openArticleDetail 暴露给外部。
+ *   也通过 window.openArticleDetail / window.openArticleById 暴露给外部。
  *
  * 【副作用】
  *   - 修改 #articleModal 内各元素的 textContent / innerHTML / src / style
@@ -703,20 +744,15 @@ function syncArticleModalDeleteButton() {
  */
 function openArticleDetail(id, trigger) {
   var a = _articleMap[id];
-  if (!a) return;
-  _openArticleId = id;
+  if (!a) return false;
+  if (_openArticleId === id) return true;
+  if (_openArticleId !== null) restoreMetaDefaults();
 
-  var modal = document.getElementById('articleModal');
-  var active = document.activeElement;
-  _articleModalReturnFocus = trigger && trigger.isConnected ? trigger :
-    (active && active !== document.body && !modal.contains(active) ? active : null);
-  var scrollContainer = modal.querySelector('.modal');
-  if (scrollContainer) scrollContainer.scrollTop = 0;
-
-  var recBadge = a.recommended ? ' ⭐推荐' : '';
-  var spoilerBadge = a.spoiler ? ' ⚠剧透' : '';
-  document.getElementById('articleModalTitle').textContent = a.title + recBadge + spoilerBadge;
-  document.getElementById('articleModalMeta').textContent = '📅 ' + (a.created_at || a.date || '').slice(0, 10);
+  document.getElementById('articleModalTitle').textContent = a.title;
+  document.getElementById('articleModalMeta').textContent = [
+    (a.created_at || a.date || '').slice(0, 10),
+    a.recommended && '推荐', a.spoiler && '含剧透'
+  ].filter(Boolean).join(' · ');
 
   var tagsHtml = (a.tags || []).map(function(t) {
     return '<span class="tag purple">' + escHtml(t) + '</span>';
@@ -728,6 +764,7 @@ function openArticleDetail(id, trigger) {
     if (!coverEl) {
       coverEl = document.createElement('img');
       coverEl.id = 'articleModalCover';
+      coverEl.alt = '';
       coverEl.style.cssText = 'width:100%;max-height:240px;object-fit:cover;border-radius:12px;margin-bottom:16px;';
       var tagsContainer = document.getElementById('articleModalTags');
       tagsContainer.parentNode.insertBefore(coverEl, tagsContainer);
@@ -756,26 +793,10 @@ function openArticleDetail(id, trigger) {
   var content = a.content || a.excerpt || '';
   document.getElementById('articleModalContent').innerHTML = window.renderMarkdown(content);
 
-  var linkWrap = document.getElementById('articleModalLinkWrap');
-  if (a.url) {
-    if (!linkWrap) {
-      linkWrap = document.createElement('div');
-      linkWrap.id = 'articleModalLinkWrap';
-      linkWrap.style.cssText = 'margin-top:20px;text-align:center;';
-      document.getElementById('articleModalContent').after(linkWrap);
-    }
-    linkWrap.innerHTML = '<a href="' + escHtml(a.url) + '" target="_blank" rel="noopener" class="modal-link-btn">🔗 访问原文</a>';
-    linkWrap.style.display = '';
-  } else if (linkWrap) {
-    linkWrap.style.display = 'none';
-  }
-
-  // 管理员权限变化时同步弹窗操作入口。
-  syncArticleModalDeleteButton();
-
+  setReadingLink(a.url, '访问原文');
   updateMetaForArticle(a);
-  modal.classList.remove('hidden');
-  document.getElementById('btnArticleModalClose').focus();
+  showReadingModal(trigger, id);
+  return true;
 }
 
 /**
@@ -786,21 +807,51 @@ function openArticleDetail(id, trigger) {
  *   也通过 window.closeArticleModal 暴露给外部。
  */
 function closeArticleModal() {
-  restoreMetaDefaults();
-  document.getElementById('articleModal').classList.add('hidden');
+  var modal = document.getElementById('articleModal');
+  if (modal.classList.contains('hidden')) return;
+  if (_openArticleId !== null) {
+    restoreMetaDefaults();
+    if (window.location.hash === '#article/' + _openArticleId) {
+      window.history.replaceState(window.history.state, '', '#articles');
+    }
+  }
+  modal.classList.add('hidden');
   _openArticleId = null;
   syncArticleModalDeleteButton();
+  // 不在隐藏弹窗中保留上一条正文、账号专属内容或外链。
+  ['articleModalTitle', 'articleModalMeta', 'articleModalTags', 'articleModalContent'].forEach(function(id) {
+    document.getElementById(id).replaceChildren();
+  });
+  document.getElementById('articleModalCover')?.remove();
+  document.getElementById('articleModalLinkWrap')?.remove();
+  document.getElementById('articleModalSpoilerWarn')?.remove();
   var returnFocus = _articleModalReturnFocus;
   _articleModalReturnFocus = null;
-  if (returnFocus && returnFocus.isConnected) returnFocus.focus();
+  if (!returnFocus?.isConnected) {
+    const title = returnFocus?.textContent;
+    const currentButton = [...document.querySelectorAll('#newsSidebar.open .news-card-open, #contentPanel.open :is(.reading-feature, .reading-row, .article-title, .timeline-item-title)')]
+      .find(button => button.textContent === title);
+    returnFocus = currentButton || document.querySelector('#newsSidebar.open, #contentPanel.open #panelTitle');
+  }
+  returnFocus?.focus({ preventScroll: true });
 }
 
-// B-11: 与 BGM modal 统一关闭逻辑——元素级 handler + e.target === this
-// 点击 Modal 背景遮罩（而非内容区）时关闭 Modal
+// 资讯可能先于文章列表加载，关闭按钮不依赖 loadArticles。
 document.getElementById('articleModal').addEventListener('click', function(e) {
-  if (e.target === this) {
-    e.stopPropagation(); // 阻止冒泡到 nav.js 的 "点击空白关闭面板" 逻辑
+  if (e.target === this || e.target.closest('#btnArticleModalClose')) {
+    e.stopPropagation();
     closeArticleModal();
+  }
+});
+
+document.getElementById('articleModal').addEventListener('keydown', function(e) {
+  if (e.key !== 'Tab') return;
+  var controls = this.querySelectorAll('button:not(:disabled), a[href]');
+  var first = controls[0];
+  var last = controls[controls.length - 1];
+  if (document.activeElement === (e.shiftKey ? first : last)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
   }
 });
 
@@ -816,7 +867,6 @@ document.getElementById('articleModal').addEventListener('click', function(e) {
  *     - 文章卡片/时间线条目点击 → openArticleDetail()
  *     - 删除按钮点击 → deleteArticle()
  *     - 筛选标签点击 → setFilter()
- *   以及关闭按钮的 click 事件。
  *
  * 【为什么用事件委托而不是每个元素单独绑定】
  *   文章列表在筛选/搜索时会频繁重建 innerHTML，如果每个元素独立绑定事件，
@@ -827,9 +877,6 @@ document.getElementById('articleModal').addEventListener('click', function(e) {
  *   如果不阻止冒泡，nav.js 的"点击空白关闭面板"逻辑会误判为点击了面板外部
  *   （closest('.content-panel') 返回 null），从而错误关闭面板。
  *
- * 【为什么 _articleDelegationBound 确保只绑定一次】
- *   loadArticles 可能被多次调用（如缓存失效、删除文章后重新加载），
- *   但事件委托只需绑定一次。标记位防止重复绑定。
  */
 function bindArticleDelegation() {
   var secArticles = document.getElementById('sec-articles');
@@ -843,18 +890,19 @@ function bindArticleDelegation() {
       e.preventDefault(); // Space would otherwise scroll the article list.
       openArticleDetail(parseInt(card.getAttribute('data-article-id'), 10), title);
     });
-    secArticles.addEventListener('click', function(e) {
+    secArticles.addEventListener('click', async function(e) {
       if (e.target.closest('.article-link-btn, .modal-link-btn')) return;
       // 管理员编辑按钮 → 切换到管理面板并打开编辑器
       var editCardBtn = e.target.closest('[data-card-edit-article]');
       if (editCardBtn) {
         e.stopPropagation();
         if (window._isAdmin !== true) return;
-        if (typeof window.switchSection === 'function') window.switchSection('admin');
-        var editId = parseInt(editCardBtn.getAttribute('data-card-edit-article'));
-        setTimeout(function() {
-          if (window._isAdmin === true && typeof window._editArticleById === 'function') window._editArticleById(editId);
-        }, 400); // 等待面板动画完成
+        var editId = parseInt(editCardBtn.getAttribute('data-card-edit-article'), 10);
+        window.switchSection('admin');
+        await window.ensureAdminModule();
+        if (window._isAdmin === true && document.querySelector('#contentPanel.open #sec-admin.active')) {
+          window._editArticleById?.(editId);
+        }
         return;
       }
       // 管理员删除按钮（拦截在卡片点击之前）
@@ -878,28 +926,9 @@ function bindArticleDelegation() {
       }
     });
   }
-  var closeBtn = document.getElementById('btnArticleModalClose');
-  if (closeBtn) closeBtn.addEventListener('click', closeArticleModal);
 }
 
-/**
- * 装饰 loadArticles：首次调用时自动绑定事件委托。
- *
- * 【它做什么】
- *   保存原始 loadArticles 引用，替换为新函数：
- *   新函数首次调用时执行 bindArticleDelegation()，之后调用原始逻辑。
- *
- * 【为什么用这种装饰模式而不是在 main.js 中单独调用】
- *   确保事件委托绑定与 loadArticles 调用是"自动"的——
- *   无论谁调用 loadArticles，事件委托都会在首次调用时自动建立。
- *   这避免了 main.js 中遗漏 bindArticleDelegation 调用的风险。
- */
-var _articleDelegationBound = false;
-var origLoadArticles = loadArticles;
-loadArticles = function() {
-  if (!_articleDelegationBound) { _articleDelegationBound = true; bindArticleDelegation(); }
-  return origLoadArticles();
-};
+bindArticleDelegation();
 
 // =========================================================================
 // Article Submission —— 文章投稿
@@ -1101,7 +1130,7 @@ function bindSubmitEvents() {
  *
  * 【数据流向】
  *   admin.js（管理员操作）→ EventBus.emit('cache:invalidate:articles')
- *   → invalidateArticleCache() → 下次 loadArticles() 强制重新获取
+ *   → invalidateArticleCache() → 重新加载首页和文章列表
  *
  * 【为什么用 EventBus 而不是直接调用】
  *   articles.js 和 admin.js 是独立模块，不应该互相 import。
@@ -1110,6 +1139,7 @@ function bindSubmitEvents() {
 if (typeof window.EventBus !== 'undefined') {
   window.EventBus.on('cache:invalidate:articles', function() {
     invalidateArticleCache();
+    loadArticles();
   });
   function refreshArticlePermissions() {
     renderArticles();
@@ -1120,9 +1150,14 @@ if (typeof window.EventBus !== 'undefined') {
     // 清掉登录期间加载的文章和已打开的正文，再由主模块重新加载公开数据。
     articles = [];
     allTags = ['全部'];
-    _articleMap = {};
+    _articleMap = Object.create(null);
     invalidateArticleCache();
+    activeFilter = '全部';
     if (_openArticleId !== null) closeArticleModal();
+    // 另一种视图即使隐藏也不应保留上一账号的文章。
+    document.getElementById('articleGrid').replaceChildren();
+    document.getElementById('articleTimeline')?.replaceChildren();
+    window.renderHomeReading?.([]);
     renderFilters();
     renderArticles();
   });
@@ -1161,6 +1196,9 @@ window.setFilter = setFilter;
  * @type {typeof openArticleDetail}
  */
 window.openArticleDetail = openArticleDetail;
+window.showReadingModal = showReadingModal;
+window.setReadingLink = setReadingLink;
+window.safeReadingUrl = safeReadingUrl;
 
 /**
  * 暴露 openArticleDetail（openArticleDetail 的别名），

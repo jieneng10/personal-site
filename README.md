@@ -50,8 +50,10 @@ index.html
     ├── cache.mjs        → TTL 内存缓存（并发去重 + 强制刷新）
     ├── supabase.mjs     → 工具函数 re-export（从 window 读取）
     ├── i18n.js          → 国际化（t / tSync，插值支持）
-    └── main.js（入口）→ sakura / anime-news / articles / wallpaper / bgm / cloud
-                         / admin / settings / nav / comments
+    └── main.js（入口）
+        ├── 首页与导航 → home / articles / anime-news / settings / nav
+        ├── 媒体控件 → wallpaper / bgm / sakura（点播后加载音频）
+        └── 按需加载 → cloud / comments / admin（仅核实管理员身份后）
 ```
 
 ### 共享工具（supabase.js 导出）
@@ -74,7 +76,7 @@ index.html
 
 articles： Supabase 已发布 → JSON 兜底 → 去重排序（5 min 缓存）
 BGM 壁纸： 默认文件 → 云端 → IndexedDB 本地（30s / 10min 缓存）
-资讯：     createCache（1h TTL）→ Supabase → JSON（GitHub Actions 每日更新）
+资讯：     云端编辑 + 每日 JSON → 按标题和详情链接去重 → 置顶优先（1 小时缓存）
 评论：     游客待审核 → 管理员面板通过 → 所有人可见
 ```
 
@@ -119,11 +121,11 @@ BGM 壁纸： 默认文件 → 云端 → IndexedDB 本地（30s / 10min 缓存�
 
 ### 调度
 
-GitHub Actions 每日北京时间 06:00（UTC 22:00）运行。也可手动触发：GitHub → Actions → "Daily Anime News" → Run workflow。
+GitHub Actions 每日北京时间 06:17（UTC 22:17）运行。也可手动触发：GitHub → Actions → "Daily Anime News" → Run workflow。
 
 ### 管理
 
-管理员可在后台（`#admin`）手工创建/编辑/置顶/删除资讯条目。前台资讯侧边栏也有删除按钮（管理员可见）。
+管理员可在后台（`#admin`）手工创建/编辑/置顶/删除资讯条目。资讯侧栏合并显示云端和自动采集的条目。仅云端条目向管理员提供删除按钮。
 
 ## 技术栈
 
@@ -149,7 +151,8 @@ GitHub Actions 每日北京时间 06:00（UTC 22:00）运行。也可手动触�
 │   ├── cache.mjs           # ESM：TTL 缓存
 │   ├── supabase.mjs        # ESM：工具函数 re-export
 │   ├── i18n.js             # ESM：国际化
-│   ├── main.js             # 入口：初始化 + 全局状态
+│   ├── main.js             # 入口，负责初始化和按需加载
+│   ├── home.js             # 从公开文章中选出精选与最近更新
 │   ├── sakura.js           # Canvas 樱花飘落动画
 │   ├── anime-news.js       # 二次元资讯侧边栏
 │   ├── articles.js         # 文章列表 + 详情 + 投稿
@@ -218,7 +221,7 @@ GitHub Actions 每日北京时间 06:00（UTC 22:00）运行。也可手动触�
 
 ### BGM 不播放 / 加载慢
 
-浏览器自动播放策略：首次用户交互后才允许音频播放。大文件加载时曲名位置显示"加载中…"/"缓冲中…"。点击页面任意位置后自动触发播放。
+音乐仅在主动播放、切歌或选择曲目后响起。等待音频时，曲名位置会显示“加载中”或“缓冲中”。
 
 ### 壁纸切换异常
 

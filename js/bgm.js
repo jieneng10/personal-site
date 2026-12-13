@@ -28,7 +28,7 @@
 //
 // 【为什么用 ES Module】
 //   ESM 自动提供模块作用域：顶级 var/function 不会污染全局命名空间。
-//   内部变量 currentTrackIdx、bgmAudio、_bgmInited 等自动模块私有。
+//   内部变量 currentTrackIdx、bgmAudio 等自动模块私有。
 //   通过 window 导出的 API 供尚未迁移到 ESM 的旧模块兼容调用。
 
 import { sb, sbStoragePath, sbUpload, sbPublicUrl, sbDelete, saveToLocalDB, getCachedUser, showLoading, hideLoading, showToast, escHtml } from './supabase.mjs';
@@ -56,30 +56,23 @@ var DEFAULT_BGMS = [
 // 模块内部状态（闭包私有，外部不可直接访问）
 // =========================================================================
 
-/** 当前播放的曲目在曲目列表中的索引。-1 表示尚未选中任何曲目。 */
-var currentTrackIdx = -1;
+// 启动只读取本地偏好，内置曲目可直接响应播放手势。
+var defaultTracks = DEFAULT_BGMS.map(function(b, i) {
+  return { id: 'default_bgm_' + i, name: b.name, path: b.path, url: b.path, isDefault: true };
+});
+var currentTrackIdx = Number(localStorage.getItem('bgmTrackIdx'));
+if (!Number.isSafeInteger(currentTrackIdx) || currentTrackIdx < 0) currentTrackIdx = 0;
+var selectedTrack = defaultTracks[currentTrackIdx];
+var playlistTracks = defaultTracks;
+var playGeneration = 0;
+var localTrackUrls = new Map();
 
-/**
- * 全局唯一的 Audio 元素。整个页面只用一个 Audio 实例，而不是每次播放新建，
- * 这样可以避免多个音频同时播放、资源浪费和状态混乱。
- */
 var bgmAudio = new Audio();
-bgmAudio.volume = parseFloat(localStorage.getItem('bgmVolume') || '0.4');
-bgmAudio.loop = false;       // 不循环单曲——由 ended 事件驱动自动切下一首
-// 懒加载策略：明确设置 preload='none'，浏览器不会在页面加载时预取任何音频数据。
-// 音频数据仅在以下时机按需加载：
-//   1. 用户首次交互（_onUserInteract）→ 加载默认第一首
-//   2. 切歌（playCurrentTrack）→ 设置 src 后显式调用 load() 再 play()
-// 这样避免了页面加载时同时拉取多首大文件（前 3 首默认曲目合计约 31MB），
-// 只在真正要播放时才发起网络请求。
+var savedVolume = parseFloat(localStorage.getItem('bgmVolume'));
+bgmAudio.volume = savedVolume >= 0 && savedVolume <= 1 ? savedVolume : 0.4;
 bgmAudio.preload = 'none';
-
-/**
- * 标记 BGM 是否已初始化（即用户已完成首次交互，Audio 已加载并开始播放）。
- * 浏览器自动播放策略要求：audio.play() 必须在用户手势（click/touchend）中
- * 或之后调用，否则会被浏览器静默拒绝。此标记确保我们不会在用户交互前尝试播放。
- */
-var _bgmInited = false;
+// 避免 Web Audio 将跨域云端音频静音。
+bgmAudio.crossOrigin = 'anonymous';
 
 // =========================================================================
 // 数据获取层（由 createCache 包装）
@@ -123,9 +116,6 @@ var _bgmInited = false;
  *   云端和本地数据不做去重——因为三条数据源的来源不同，不应互相覆盖。
  */
 async function _fetchAllTracks() {
-  var defaults = DEFAULT_BGMS.map(function(b, i) {
-    return { id: 'default_bgm_' + i, name: b.name, path: b.path, url: b.path, isDefault: true };
-  });
 
   var cloudTracks = [];
   var localTracks = [];
@@ -133,12 +123,13 @@ async function _fetchAllTracks() {
   // Supabase cloud (RLS auto-filters)
   if (sb) {
     try {
-      var result = await sb
-        .from('user_files')
-        .select('*')
+      var query = sb.from('user_files')
+        .select('id,name,storage_path')
         .eq('category', 'bgm')
         .eq('published', true)
         .order('created_at');
+      if (query.abortSignal && window.AbortSignal?.timeout) query = query.abortSignal(window.AbortSignal.timeout(5000));
+      var result = await query;
       cloudTracks = (result.data || []).map(function(t) {
         return { id: t.id, name: t.name, url: sbPublicUrl('bgm', t.storage_path) };
       });
@@ -150,7 +141,7 @@ async function _fetchAllTracks() {
     localTracks = await _readLocalTracks();
   } catch (e) { /* local read failed — skip */ }
 
-  return defaults.concat(cloudTracks).concat(localTracks);
+  return defaultTracks.concat(cloudTracks, localTracks);
 }
 
 /**
@@ -255,10 +246,14 @@ async function _readLocalTracks() {
     } catch (e) { res([]); }
   });
   db.close();
+  // 同一条本地音频在列表刷新和 A→B→A 切歌时共用 URL。删除对应记录后再释放。
   return rows.map(function(r) {
-    var blob = new Blob([r.data], { type: r.type || 'audio/mpeg' });
-    var url = URL.createObjectURL(blob);
-    return { id: 'local_' + (r.id || r.addedAt), name: r.name, url: url, isDefault: false };
+    var id = 'local_' + (r.id || r.addedAt);
+    var key = db.name + ':' + id;
+    if (!localTrackUrls.has(key)) {
+      localTrackUrls.set(key, URL.createObjectURL(new Blob([r.data], { type: r.type || 'audio/mpeg' })));
+    }
+    return { id: id, name: r.name, url: localTrackUrls.get(key), isDefault: false };
   });
 }
 
@@ -292,186 +287,145 @@ async function _deleteLocalTrack(id) {
     tx.oncomplete = res; tx.onerror = function() { rej(tx.error); };
   });
   db.close();
-}
-
-// =========================================================================
-// First-interaction gate — 推迟音频加载直到用户首次交互
-// =========================================================================
-
-/**
- * _interactDone / _onUserInteract —— 首次交互门控。
- *
- * 【它做什么】
- *   在用户首次点击或触摸屏幕之前，不加载任何音频资源。
- *   首次交互时加载第一首默认曲目并尝试自动播放。
- *
- * 【为什么这么做】
- *   现代浏览器（Chrome/Safari/Firefox）均有自动播放策略：
- *   页面加载时 audio.play() 会被静默拒绝（返回 rejected promise）。
- *   必须在用户手势（click/touchend）中或之后才能成功播放音频。
- *   这里用"首次交互"作为触发点，既满足浏览器策略，又避免冷加载时的资源浪费。
- *
- * 【副作用】
- *   设置 bgmAudio.src、调用 bgmAudio.play()、更新播放按钮 UI。
- */
-  // =========================================================================
-  // Web Audio API 频谱可视化 (3e-3)
-  // =========================================================================
-  var _audioCtx=null,_analyser=null,_spectrumCanvas=null,_spectrumCtx=null,_spectrumAnimId=null;
-  var _SPECTRUM_BARS=32;
-  function _initSpectrum(){try{_audioCtx=new(window.AudioContext||window.webkitAudioContext)();var s=_audioCtx.createMediaElementSource(bgmAudio);_analyser=_audioCtx.createAnalyser();_analyser.fftSize=128;_analyser.smoothingTimeConstant=0.7;s.connect(_analyser);_analyser.connect(_audioCtx.destination);_spectrumCanvas=document.getElementById('bgmSpectrum');if(!_spectrumCanvas){_spectrumCanvas=document.createElement('canvas');_spectrumCanvas.id='bgmSpectrum';_spectrumCanvas.width=200;_spectrumCanvas.height=28;_spectrumCanvas.style.cssText='display:block;width:100%;height:24px;border-radius:6px;opacity:0.5;transition:opacity 0.5s;pointer-events:none;';var p=document.getElementById('bgmPlayer');if(p)p.insertBefore(_spectrumCanvas,p.firstChild)}_spectrumCtx=_spectrumCanvas.getContext('2d');var p2=document.getElementById('bgmPlayer');if(p2){p2.addEventListener('mouseenter',function(){if(_spectrumCanvas)_spectrumCanvas.style.opacity='0.85'});p2.addEventListener('mouseleave',function(){if(_spectrumCanvas)_spectrumCanvas.style.opacity='0.5'})}}catch(e){}}
-  function _drawSpectrum(){if(!_analyser||!_spectrumCtx||!_spectrumCanvas)return;_spectrumAnimId=requestAnimationFrame(_drawSpectrum);var w=_spectrumCanvas.width,h=_spectrumCanvas.height,cx=_spectrumCtx,d=new Uint8Array(_analyser.frequencyBinCount);_analyser.getByteFrequencyData(d);cx.clearRect(0,0,w,h);var bw=Math.max(1,(w/_SPECTRUM_BARS)-1);for(var j=0;j<_SPECTRUM_BARS;j++){var v=d[j]||0,bh=(v/255)*h*0.9;cx.fillStyle='hsla('+(280-v*0.35)+',60%,'+(50+v*0.25)+'%,0.85)';cx.fillRect(j*(bw+1),h-bh,bw,bh)}}
-  function _startSpectrum(){if(!_audioCtx)_initSpectrum();if(_audioCtx&&_audioCtx.state==='suspended')_audioCtx.resume();if(!_spectrumAnimId&&_analyser)_drawSpectrum()}
-  function _stopSpectrum(){if(_spectrumAnimId){cancelAnimationFrame(_spectrumAnimId);_spectrumAnimId=null}}
-var _interactDone = false;
-function _onUserInteract() {
-  if (_interactDone) return;
-  _interactDone = true;
-  _bgmInited = true;
-  if (!bgmAudio.src) {
-    bgmAudio.src = DEFAULT_BGMS[0].path;
-    bgmAudio.load();
-    bgmAudio.play().then(function() {
-          _startSpectrum();
-      var btn = document.getElementById('bgmPlay');
-      if (btn) { btn.textContent = '⏸'; btn.classList.add('playing'); }
-    }).catch(function() {});
+  var urlKey = db.name + ':' + id;
+  if (localTrackUrls.has(urlKey)) {
+    URL.revokeObjectURL(localTrackUrls.get(urlKey));
+    localTrackUrls.delete(urlKey);
   }
 }
-document.addEventListener('click', _onUserInteract);
-document.addEventListener('touchend', _onUserInteract);
 
-// =========================================================================
-// 播放控制
-// =========================================================================
+// 频谱只在桌面播放、标签页可见且允许动画时绘制。
+var spectrumDisabled = window.matchMedia('(max-width: 540px), (prefers-reduced-motion: reduce)');
+var audioCtx, analyser, spectrumCtx, bins, spectrumFrame, lastFrame = 0;
 
-/**
- * playCurrentTrack —— 播放当前索引指向的曲目。
- *
- * 【它做什么】
- *   获取所有曲目，取 currentTrackIdx 对应的曲目，设置 bgmAudio.src 并播放。
- *   如果同一曲目已经在播放则跳过（避免中断当前播放）。
- *   如果尚未初始化（用户未交互），仅更新 UI 但不实际加载音频。
- *
- * 【输入】
- *   无。依赖闭包变量 currentTrackIdx、_bgmInited。
- *
- * 【输出】
- *   Promise<void>
- *
- * 【调用者】
- *   bgmPlayIdx()、playNextTrack()、playPrevTrack()、bgmPlay 按钮点击、
- *   handleBGMFiles()（上传后自动播放新曲目）、deleteBGMById()（删除后切换曲目）。
- *
- * 【副作用】
- *   - 修改 bgmAudio.src，触发媒体加载
- *   - 调用 bgmAudio.play()
- *   - 更新 DOM：bgmPlay 按钮文字/样式、bgmTrackName 文本
- *   - 调用 renderBGMPlaylist() 刷新列表高亮
- *   - 释放之前 blob: URL（如果有）
- *
- * 【为什么做文件名精确比较】
- *   两个 URL 可能因为 host/query string 不同但指向同一个文件，
- *   通过提取文件名（去掉路径前缀和 query string）做精确比较，
- *   避免同名文件被误判为不同文件而重复加载。
- */
+function prepareSpectrum() {
+  if (!audioCtx && !spectrumDisabled.matches && !document.hidden) {
+    var AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    try {
+      var canvas = document.createElement('canvas');
+      canvas.id = 'bgmSpectrum';
+      canvas.width = 128;
+      canvas.height = 24;
+      canvas.setAttribute('aria-hidden', 'true');
+      canvas.style.cssText = 'opacity:.65;pointer-events:none';
+      spectrumCtx = canvas.getContext('2d');
+      if (!spectrumCtx) return;
+      audioCtx = new AudioContext();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 128;
+      bins = new Uint8Array(analyser.frequencyBinCount);
+      analyser.connect(audioCtx.destination);
+      audioCtx.createMediaElementSource(bgmAudio).connect(analyser);
+      document.getElementById('bgmPlayer').prepend(canvas);
+    } catch (e) { spectrumCtx = null; }
+  }
+  if (audioCtx?.state === 'suspended') audioCtx.resume().catch(function() {});
+}
+
+function drawSpectrum(time) {
+  spectrumFrame = requestAnimationFrame(drawSpectrum);
+  if (time - lastFrame < 32) return;
+  lastFrame = time;
+  analyser.getByteFrequencyData(bins);
+  spectrumCtx.clearRect(0, 0, 128, 24);
+  spectrumCtx.fillStyle = '#efb3cb';
+  for (var j = 0; j < 32; j++) {
+    var height = 1 + bins[j] * 22 / 255;
+    spectrumCtx.fillRect(j * 4, 24 - height, 3, height);
+  }
+}
+
+function syncSpectrum() {
+  if (!spectrumCtx) return;
+  var visible = !spectrumDisabled.matches && !document.hidden && !bgmAudio.paused;
+  spectrumCtx.canvas.hidden = !visible;
+  if (!visible) {
+    cancelAnimationFrame(spectrumFrame);
+    spectrumFrame = null;
+  } else if (!spectrumFrame) {
+    spectrumFrame = requestAnimationFrame(drawSpectrum);
+  }
+}
+
+function syncPlayback() {
+  var btn = document.getElementById('bgmPlay');
+  var playing = !bgmAudio.paused;
+  btn.textContent = playing ? '⏸' : '▶';
+  btn.classList.toggle('playing', playing);
+  btn.title = playing ? '暂停' : '播放';
+  btn.setAttribute('aria-label', btn.title);
+  syncSpectrum();
+}
+
+function updateTrackName() {
+  var name = document.getElementById('bgmTrackName');
+  name.textContent = selectedTrack?.name || '上次播放的曲目';
+  name.title = name.textContent;
+}
+
+function selectTrack(track, index) {
+  selectedTrack = track;
+  currentTrackIdx = index;
+  safeSetItem('bgmTrackIdx', index);
+  updateTrackName();
+  document.querySelectorAll('#bgmPlaylist [data-track-index]').forEach(function(item) {
+    item.classList.toggle('current', Number(item.dataset.trackIndex) === index);
+  });
+}
+
+// 仅播放按钮、上一首/下一首、选择曲目、自然播完时可进入这里。
+// 默认曲目和已经展示的列表在本次用户手势内同步调用 play()，不等待网络。
 async function playCurrentTrack() {
-  var tracks = await getAllTracks();
-  if (tracks.length === 0 || currentTrackIdx < 0) return;
-  var track = tracks[currentTrackIdx];
-
-  if (!_bgmInited) {
-    document.getElementById('bgmTrackName').textContent = track.name;
-    renderBGMPlaylist();
-    return;
+  var generation = ++playGeneration;
+  var tracks = playlistTracks;
+  var index = currentTrackIdx;
+  if (!tracks[index]) {
+    document.getElementById('bgmTrackName').textContent = '加载中…';
+    tracks = await getAllTracks();
+    if (generation !== playGeneration) return;
+    playlistTracks = tracks;
+    if (!tracks[index]) {
+      index = 0;
+      showToast('上次的曲目暂不可用，已切换至第一首', 'warn');
+    }
   }
-  var src = track.url || track.path;
-
-  // Same track already playing — don't interrupt
-  var currentSrc = bgmAudio.src || '';
-  // B-7: 文件名精确比较，避免 track1.mp3 子串误匹配 track10.mp3
-  var sameTrack = currentSrc === src;
-  if (!sameTrack && currentSrc && src) {
-    var fnA = currentSrc.split('/').pop().split('?')[0];
-    var fnB = src.split('/').pop().split('?')[0];
-    sameTrack = fnA === fnB;
+  var track = tracks[index];
+  selectTrack(track, index);
+  var src = new URL(track.url, document.baseURI).href;
+  if (bgmAudio.src !== src || bgmAudio.error) {
+    bgmAudio.src = src;
+    bgmAudio.load();
   }
-  if (!bgmAudio.paused && sameTrack) {
-    var playBtn0 = document.getElementById('bgmPlay');
-    playBtn0.textContent = '⏸';
-    playBtn0.classList.add('playing');
-    document.getElementById('bgmTrackName').textContent = track.name;
-    renderBGMPlaylist();
-    return;
+  prepareSpectrum();
+  try {
+    await bgmAudio.play();
+  } catch (error) {
+    if (generation !== playGeneration || error.name === 'AbortError') return;
+    updateTrackName();
+    showToast(error.name === 'NotAllowedError' ? '请再次点击播放' : '当前曲目无法播放，请重试或切换曲目', 'warn');
   }
-
-  if (currentSrc && /^blob:/.test(currentSrc)) URL.revokeObjectURL(currentSrc);
-  document.getElementById('bgmTrackName').textContent = track.name; // 先设名字，loadstart 事件会临时覆盖为"加载中…"
-  bgmAudio.src = src;
-  bgmAudio.load();   // 懒加载：preload='none' 时设置 src 后需显式 load() 才会开始取数据
-  var playBtn = document.getElementById('bgmPlay');
-  _startSpectrum();
-    bgmAudio.play().then(function() {
-    playBtn.textContent = '⏸';
-    playBtn.classList.add('playing');
-  }).catch(function() {
-    playBtn.textContent = '▶';
-    playBtn.classList.remove('playing');
-  });
-  renderBGMPlaylist();
+  if (generation === playGeneration) syncPlayback();
 }
 
-/**
- * playNextTrack —— 播放下一首。
- *
- * 【它做什么】
- *   currentTrackIdx 循环 +1（到达末尾回到 0），然后调用 playCurrentTrack()。
- *
- * 【调用者】
- *   bgmNext 按钮点击事件、bgmAudio 'ended' 事件（一首播完自动切）。
- */
-function playNextTrack() {
-  getAllTracks().then(function(tracks) {
-    if (tracks.length === 0) return;
-    currentTrackIdx = (currentTrackIdx + 1) % tracks.length;
-    playCurrentTrack();
-  });
+async function stepTrack(delta) {
+  var generation = ++playGeneration;
+  // 内置曲目之间直接切换。跨越内置列表边界时才需要获取完整曲库。
+  if (!playlistTracks[currentTrackIdx + delta]) {
+    var tracks = await getAllTracks();
+    if (generation !== playGeneration) return;
+    playlistTracks = tracks;
+  }
+  var count = playlistTracks.length;
+  return bgmPlayIdx((currentTrackIdx + delta + count) % count);
 }
 
-/**
- * playPrevTrack —— 播放上一首。
- *
- * 【它做什么】
- *   currentTrackIdx 循环 -1（到达 0 回到末尾），然后调用 playCurrentTrack()。
- *
- * 【调用者】
- *   bgmPrev 按钮点击事件。
- */
-function playPrevTrack() {
-  getAllTracks().then(function(tracks) {
-    if (tracks.length === 0) return;
-    currentTrackIdx = (currentTrackIdx - 1 + tracks.length) % tracks.length;
-    playCurrentTrack();
-  });
-}
+function playNextTrack() { return stepTrack(1); }
+function playPrevTrack() { return stepTrack(-1); }
 
-/**
- * bgmPlayIdx —— 设置曲目索引并开始播放。
- *
- * 【它做什么】
- *   设置 currentTrackIdx 为 i，然后调用 playCurrentTrack()。
- *   这是从播放列表点击曲目时的入口函数。
- *
- * 【输入】
- *   i — 曲目索引（number）
- *
- * 【调用者】
- *   播放列表 li[data-track-index] 的 click 事件委托。
- *   也通过 window.bgmPlayIdx 暴露给外部。
- */
 function bgmPlayIdx(i) {
   currentTrackIdx = i;
-  playCurrentTrack();
+  return playCurrentTrack();
 }
 
 // =========================================================================
@@ -486,7 +440,7 @@ function bgmPlayIdx(i) {
  *     - 已登录 → Supabase user_files（published=true，直接可见）
  *     - 有 sb 但未登录 → Supabase user_files（published=false，需管理员审核）
  *     - 无 sb → IndexedDB 本地存储
- *   上传完成后刷新缓存、重渲染播放列表、自动播最后一首。
+ *   上传完成后刷新缓存、重渲染播放列表。保留当前播放或暂停状态。
  *
  * 【数据流向】
  *   FileList → 过滤音频 → (Supabase Storage + user_files 表) 或 (IndexedDB PersonalSiteDB.tracks)
@@ -583,10 +537,6 @@ async function handleBGMFiles(fileList) {
   if (availableAdded === 0) return;
   invalidateTrackCache();
   await renderBGMPlaylist();
-  var tracks = await getAllTracks();
-  currentTrackIdx = tracks.length - 1;
-  safeSetItem('bgmTrackIdx', currentTrackIdx);
-  playCurrentTrack();
 }
 
 /**
@@ -658,15 +608,45 @@ async function _saveToLocalDB(audioFiles) {
  * 【副作用】
  *   修改 #bgmPlaylist 的 innerHTML。
  */
-async function renderBGMPlaylist() {
-  var tracks = await getAllTracks();
+function drawPlaylist(tracks) {
   var list = document.getElementById('bgmPlaylist');
+  var focused = list.contains(document.activeElement) ? document.activeElement : null;
+  var focusIdx = focused?.closest('[data-track-index]')?.dataset.trackIndex;
   list.innerHTML = tracks.map(function(t, i) {
-    var delBtn = !t.isDefault ? '<span class="track-del" data-delete-id="' + t.id + '">✕</span>' : '';
+    var delBtn = !t.isDefault ? '<button type="button" class="track-del" aria-label="删除 ' + escHtml(t.name) +
+      '" data-delete-id="' + escHtml(String(t.id)) + '">✕</button>' : '';
     return '<li class="' + (i === currentTrackIdx ? 'current' : '') + '" data-track-index="' + i + '">' +
       '<span class="track-index">' + String(i + 1).padStart(2, '0') + '</span>' +
-      '<span class="track-name">' + escHtml(t.name) + '</span>' + delBtn + '</li>';
+      '<button type="button" class="track-name">' + escHtml(t.name) + '</button>' + delBtn + '</li>';
   }).join('');
+  if (focusIdx != null) {
+    list.children[Math.min(Number(focusIdx), tracks.length - 1)]?.querySelector('.track-name')?.focus({ preventScroll: true });
+  }
+}
+
+async function renderBGMPlaylist() {
+  var list = document.getElementById('bgmPlaylist');
+  if (!list.children.length) drawPlaylist(playlistTracks);
+  var tracks = await getAllTracks();
+  var index = selectedTrack ? tracks.findIndex(function(t) { return t.id === selectedTrack.id; }) : currentTrackIdx;
+  playlistTracks = tracks;
+  if (tracks[index]) selectTrack(tracks[index], index);
+  else if (!selectedTrack) selectTrack(tracks[0], 0);
+  drawPlaylist(tracks);
+}
+
+var modalTrigger;
+function openBGMModal(trigger) {
+  modalTrigger = trigger || document.activeElement;
+  document.getElementById('bgmModal').classList.remove('hidden');
+  document.getElementById('btnBgmModalClose').focus({ preventScroll: true });
+  renderBGMPlaylist();
+}
+
+function closeBGMModal() {
+  document.getElementById('bgmModal').classList.add('hidden');
+  if (modalTrigger?.isConnected) modalTrigger.focus({ preventScroll: true });
+  modalTrigger = null;
 }
 
 /**
@@ -721,18 +701,16 @@ async function deleteBGMById(id) {
   }
 
   invalidateTrackCache();
-
-  if (tracks.length === 2) {
-    currentTrackIdx = 0;
-    playCurrentTrack();
-  } else if (idx === currentTrackIdx) {
-    currentTrackIdx = Math.max(0, idx - 1);
-    playCurrentTrack();
-  } else if (idx < currentTrackIdx) {
-    currentTrackIdx--;
-    safeSetItem('bgmTrackIdx', currentTrackIdx);
+  if (selectedTrack?.id === id || (!selectedTrack && idx === currentTrackIdx)) {
+    // 删除不触发自动播放。
+    ++playGeneration;
+    bgmAudio.pause();
+    bgmAudio.removeAttribute('src');
+    bgmAudio.load();
+    var previous = Math.max(0, idx - 1);
+    selectTrack(tracks[previous], previous);
   }
-  renderBGMPlaylist();
+  await renderBGMPlaylist();
 }
 
 // =========================================================================
@@ -780,47 +758,36 @@ function bindBGMEvents() {
     safeSetItem('bgmVolume', this.value / 100);
   });
 
+  updateTrackName();
+  syncPlayback();
   document.getElementById('bgmPlay').addEventListener('click', function() {
-    var btn = this;
-    if (bgmAudio.paused) {
-      if (!bgmAudio.src) {
-        bgmAudio.src = DEFAULT_BGMS[0].path;
-        currentTrackIdx = 0;
-        document.getElementById('bgmTrackName').textContent = DEFAULT_BGMS[0].name;
-      }
-      if (bgmAudio.readyState === 0) bgmAudio.load();
-      bgmAudio.play().then(function() {
-        btn.textContent = '⏸';
-        btn.classList.add('playing');
-      }).catch(function() {});
-    } else {
+    if (bgmAudio.paused) playCurrentTrack();
+    else {
+      ++playGeneration;
       bgmAudio.pause();
-            _stopSpectrum();
-btn.textContent = '▶';
-      btn.classList.remove('playing');
+      syncPlayback();
     }
   });
 
   document.getElementById('bgmNext').addEventListener('click', playNextTrack);
   document.getElementById('bgmPrev').addEventListener('click', playPrevTrack);
+  bgmAudio.addEventListener('ended', playNextTrack);
+  bgmAudio.addEventListener('pause', syncPlayback);
+  bgmAudio.addEventListener('play', syncPlayback);
+  document.addEventListener('visibilitychange', syncSpectrum);
+  spectrumDisabled.addEventListener?.('change', syncSpectrum);
 
-  bgmAudio.addEventListener('ended', function() { _stopSpectrum(); playNextTrack(); });
-
-  // 缓冲/加载状态提示 — 大文件加载时间长，给用户反馈
-  var _bgmNameEl = document.getElementById('bgmTrackName');
-  var _bgmPrevName = '';
-  bgmAudio.addEventListener('loadstart', function() {
-    _bgmPrevName = _bgmNameEl.textContent;
-    _bgmNameEl.textContent = tSync('bpm.loading');
-  });
-  bgmAudio.addEventListener('canplay', function() {
-    _bgmNameEl.textContent = _bgmPrevName || _bgmNameEl.textContent;
-  });
-  bgmAudio.addEventListener('waiting', function() {
-    _bgmNameEl.textContent = tSync('bpm.buffering');
-  });
-  bgmAudio.addEventListener('playing', function() {
-    _bgmNameEl.textContent = _bgmPrevName || _bgmNameEl.textContent;
+  var name = document.getElementById('bgmTrackName');
+  bgmAudio.addEventListener('loadstart', function() { name.textContent = tSync('bpm.loading'); });
+  bgmAudio.addEventListener('waiting', function() { name.textContent = tSync('bpm.buffering'); });
+  bgmAudio.addEventListener('playing', updateTrackName);
+  bgmAudio.addEventListener('canplay', updateTrackName);
+  bgmAudio.addEventListener('pause', updateTrackName);
+  bgmAudio.addEventListener('error', function() { updateTrackName(); syncPlayback(); });
+  bgmAudio.addEventListener('emptied', function() {
+    document.getElementById('bgmDuration').textContent = '0:00';
+    document.getElementById('bgmCurrentTime').textContent = '0:00';
+    document.getElementById('bgmProgressBar').style.width = '0%';
   });
 
   // Progress bar + time display
@@ -855,7 +822,7 @@ btn.textContent = '▶';
      *   touchstart 时额外绑定 touchmove + touchend 实现拖拽 seek。
      */
     function seekFromEvent(e) {
-      if (!bgmAudio.duration) return;
+      if (!Number.isFinite(bgmAudio.duration) || !bgmAudio.duration) return;
       var rect = progressWrap.getBoundingClientRect();
       var clientX = e.touches ? e.touches[0].clientX : e.clientX;
       var pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
@@ -866,15 +833,17 @@ btn.textContent = '▶';
     progressWrap.addEventListener('touchstart', function(e) {
       seekFromEvent(e);
       if (_touchMove) document.removeEventListener('touchmove', _touchMove);
-      if (_touchEnd) document.removeEventListener('touchend', _touchEnd);
+      if (_touchEnd) _touchEnd();
       _touchMove = function(ev) { seekFromEvent(ev); ev.preventDefault(); };
       _touchEnd = function() {
         document.removeEventListener('touchmove', _touchMove);
         document.removeEventListener('touchend', _touchEnd);
+        document.removeEventListener('touchcancel', _touchEnd);
         _touchMove = null; _touchEnd = null;
       };
       document.addEventListener('touchmove', _touchMove, { passive: false });
       document.addEventListener('touchend', _touchEnd);
+      document.addEventListener('touchcancel', _touchEnd);
     });
   }
 
@@ -917,21 +886,21 @@ btn.textContent = '▶';
     }
   });
 
-  // Open BGM modal —— 两个入口按钮（桌面端 + 移动端）
-  document.getElementById('bgmPlaylistBtn').addEventListener('click', function() {
-    document.getElementById('bgmModal').classList.remove('hidden');
-    renderBGMPlaylist();
+  ['bgmPlaylistBtn', 'btnBgm'].forEach(function(id) {
+    document.getElementById(id).addEventListener('click', function() { openBGMModal(this); });
   });
-  document.getElementById('btnBgm').addEventListener('click', function() {
-    document.getElementById('bgmModal').classList.remove('hidden');
-    renderBGMPlaylist();
-  });
-  // Close BGM modal —— 点击背景遮罩关闭
   document.getElementById('bgmModal').addEventListener('click', function(e) {
-    if (e.target === this) { e.stopPropagation(); this.classList.add('hidden'); }
+    if (e.target === this) { e.stopPropagation(); closeBGMModal(); }
   });
-  document.getElementById('btnBgmModalClose').addEventListener('click', function() {
-    document.getElementById('bgmModal').classList.add('hidden');
+  document.getElementById('btnBgmModalClose').addEventListener('click', closeBGMModal);
+  document.getElementById('bgmModal').addEventListener('keydown', function(event) {
+    if (event.key !== 'Tab') return;
+    const controls = this.querySelectorAll('button:not(:disabled)');
+    const first = controls[0], last = controls[controls.length - 1];
+    if (document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
   });
 
   // BGM drop zone —— 支持点击选择文件 + 拖放
@@ -954,11 +923,16 @@ btn.textContent = '▶';
   var expandBtn = document.createElement('button');
   expandBtn.className = 'bgm-expand-btn';
   expandBtn.id = 'bgmExpandBtn';
-  expandBtn.title = tSync('bpm.expand');
+  expandBtn.title = '展开播放器';
+  expandBtn.setAttribute('aria-label', expandBtn.title);
+  expandBtn.setAttribute('aria-expanded', 'false');
   expandBtn.textContent = '…';
   expandBtn.addEventListener('click', function(e) {
     e.stopPropagation();
-    document.getElementById('bgmPlayer').classList.toggle('expanded');
+    var expanded = document.getElementById('bgmPlayer').classList.toggle('expanded');
+    expandBtn.title = expanded ? '收起播放器' : '展开播放器';
+    expandBtn.setAttribute('aria-label', expandBtn.title);
+    expandBtn.setAttribute('aria-expanded', String(expanded));
   });
   document.getElementById('bgmPlayer').appendChild(expandBtn);
 }
@@ -1001,7 +975,7 @@ window.DEFAULT_BGMS = DEFAULT_BGMS;
 window.getAllTracks = getAllTracks;
 
 /**
- * 暴露 playCurrentTrack，供 main.js 在页面恢复时续播。
+ * 暴露 playCurrentTrack，只供明确点播时使用。
  * @type {typeof playCurrentTrack}
  */
 window.playCurrentTrack = playCurrentTrack;
@@ -1017,6 +991,8 @@ window.renderBGMPlaylist = renderBGMPlaylist;
  * @type {typeof bindBGMEvents}
  */
 window.bindBGMEvents = bindBGMEvents;
+window.openBGMModal = openBGMModal;
+window.closeBGMModal = closeBGMModal;
 
 /**
  * 暴露 deleteBGMById，供 admin.js 远程删除曲目。

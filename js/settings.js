@@ -513,8 +513,8 @@ if (toggleArticles) {
 }
 var artNav = document.querySelector('.side-nav-item[data-section="articles"]');
 if (artNav) artNav.style.display = artVis ? '' : 'none';
-var artHome = document.querySelector('.home-explore-link[data-home-section="articles"]');
-if (artHome) artHome.style.display = artVis ? '' : 'none';
+var artHome = document.getElementById('homeReading');
+if (artHome) artHome.hidden = !artVis;
 
 // ---- 个人资料（昵称、签名、介绍） ----
 // 更新首页展示区
@@ -611,7 +611,14 @@ if (confirm(tSync('settings.resetConfirm'))) {
  *   reload 是最彻底的清理方式，比逐个重置全局变量更可靠。
  */
 async function handleLockBtnClick() {
-if (!sb) return;
+if (!sb) {
+  window.switchSection?.('auth');
+  document.getElementById('loginError').textContent = tSync('auth.serviceDown');
+  window.addEventListener('site:connected', function clearOfflineMessage() {
+    document.getElementById('loginError').textContent = '';
+  }, { once: true });
+  return;
+}
 var sessionResult = await sb.auth.getSession();
 if (sessionResult.data.session) {
   if (confirm(tSync('auth.logoutConfirm'))) {
@@ -658,28 +665,27 @@ if (sessionResult.data.session) {
  *   main.js 在 DOMContentLoaded 时调用一次
  */
 function bindSettingsEvents() {
-// ---- 登录按钮 ----
-var btnLogin = document.getElementById('btnLogin');
-if (btnLogin) {
-  btnLogin.addEventListener('click', async function() {
+// 只处理表单提交，同时覆盖点击和回车，避免浏览器再次导航或重复登录。
+var loginForm = document.getElementById('loginForm');
+if (loginForm) {
+  loginForm.addEventListener('submit', async function(event) {
+    event.preventDefault();
+    var button = document.getElementById('btnLogin');
+    if (button.disabled) return;
     var email = document.getElementById('loginEmail').value.trim();
     var password = document.getElementById('loginPassword').value;
     if (!email || !password) {
-      var errEl = document.getElementById('loginError');
-      if (errEl) errEl.textContent = tSync('auth.fillEmailPassword');
+      document.getElementById('loginError').textContent = tSync('auth.fillEmailPassword');
       return;
     }
-    await sbLogin(email, password);
-  });
-}
-
-// ---- 密码框回车登录（便捷操作，无需移动鼠标） ----
-var loginPassword = document.getElementById('loginPassword');
-if (loginPassword) {
-  loginPassword.addEventListener('keydown', function(e) {
-    if (e.key === 'Enter') {
-      var btn = document.getElementById('btnLogin');
-      if (btn) btn.click();
+    button.disabled = true;
+    try {
+      await sbLogin(email, password);
+    } catch {
+      hideLoading();
+      document.getElementById('loginError').textContent = '登录服务暂时不可用，请稍后重试。';
+    } finally {
+      button.disabled = false;
     }
   });
 }
@@ -687,7 +693,9 @@ if (loginPassword) {
 // ---- 密码修改 —— 两步验证：先验证旧密码，再更新新密码 ----
 var btnChangePwd = document.getElementById('btnChangePassword');
 if (btnChangePwd) {
-  btnChangePwd.addEventListener('click', async function() {
+  btnChangePwd.form.addEventListener('submit', async function(event) {
+    event.preventDefault();
+    if (btnChangePwd.disabled) return;
     var oldPwd = document.getElementById('settingOldPassword').value;
     var newPwd = document.getElementById('settingChangePassword').value;
     if (!oldPwd) {
@@ -701,36 +709,42 @@ if (btnChangePwd) {
     if (!sb) { showToast(tSync('auth.serviceDown'), 'warn'); return; }
     showLoading(tSync('auth.verifyingPassword'));
 
-    // 先获取当前用户的邮箱（用于重新登录验证）
-    var userResult = await sb.auth.getUser();
-    if (!userResult.data.user) {
-      hideLoading();
-      showToast(tSync('auth.pleaseLogin'), 'warn');
-      return;
-    }
+    btnChangePwd.disabled = true;
+    try {
+      // 先获取当前用户的邮箱（用于重新登录验证）
+      var userResult = await sb.auth.getUser();
+      if (!userResult.data.user) {
+        showToast(tSync('auth.pleaseLogin'), 'warn');
+        return;
+      }
 
-    // 用旧密码重新登录以验证身份
-    var signInResult = await sb.auth.signInWithPassword({
-      email: userResult.data.user.email,
-      password: oldPwd,
-    });
-    if (signInResult.error) {
-      hideLoading();
-      showToast(tSync('auth.oldPasswordWrong'), 'error');
-      return;
-    }
+      // 用旧密码重新登录以验证身份
+      var signInResult = await sb.auth.signInWithPassword({
+        email: userResult.data.user.email,
+        password: oldPwd,
+      });
+      if (signInResult.error) {
+        showToast(tSync('auth.oldPasswordWrong'), 'error');
+        return;
+      }
 
-    // 旧密码验证通过，更新密码
-    showLoading('更新密码中...');
-    var result = await sb.auth.updateUser({ password: newPwd });
-    hideLoading();
-    if (result.error) {
-      showToast('修改失败: ' + result.error.message, 'error');
-    } else {
-      // 清空敏感输入框
-      document.getElementById('settingOldPassword').value = '';
-      document.getElementById('settingChangePassword').value = '';
-      showToast(tSync('auth.passwordUpdated'), 'success');
+      // 旧密码验证通过，更新密码
+      showLoading('更新密码中...');
+      var result = await sb.auth.updateUser({ password: newPwd });
+
+      if (result.error) {
+        showToast('修改失败: ' + result.error.message, 'error');
+      } else {
+        // 清空敏感输入框
+        document.getElementById('settingOldPassword').value = '';
+        document.getElementById('settingChangePassword').value = '';
+        showToast(tSync('auth.passwordUpdated'), 'success');
+      }
+    } catch {
+      showToast('修改密码失败，请检查网络后重试。', 'error');
+    } finally {
+      btnChangePwd.disabled = false;
+      hideLoading();
     }
   });
 }
@@ -801,16 +815,18 @@ if (settingsContainer) {
 // ---- 云端迁移按钮 —— 委托给外部模块 ----
 var btnMigrate = document.getElementById('btnMigrateToCloud');
 if (btnMigrate) {
-  btnMigrate.addEventListener('click', function() {
-    if (typeof window.migrateLocalToCloud === 'function') window.migrateLocalToCloud();
+  btnMigrate.addEventListener('click', async function() {
+    const cloud = await window.ensureCloudModule();
+    if (cloud && window._isLoggedIn) cloud.migrateLocalToCloud();
   });
 }
 
 // ---- 清空网盘文件按钮 —— 委托给 cloud.js ----
 var btnClear = document.getElementById('btnClearCloudData');
 if (btnClear) {
-  btnClear.addEventListener('click', function() {
-    if (typeof window.clearCloudData === 'function') window.clearCloudData();
+  btnClear.addEventListener('click', async function() {
+    const cloud = await window.ensureCloudModule();
+    if (cloud) cloud.clearCloudData();
   });
 }
 

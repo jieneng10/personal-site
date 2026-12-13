@@ -22,7 +22,7 @@
  *
  * 【加载前提】
  *   这个文件必须在 shared.js 之后加载（需要 window.SUPABASE_URL）
- *   这个文件必须在 CDN supabase SDK 之后加载（需要全局 supabase 对象）
+ *   SDK 可并行加载，连接成功后通过 site:connected 通知已打开的功能。
  */
 (function() {
 
@@ -40,10 +40,13 @@
   /** @type {import('@supabase/supabase-js').SupabaseClient|null} */
   var sb = null;
 
-  if (typeof supabase !== 'undefined' && window.SUPABASE_URL && window.SUPABASE_KEY) {
-    sb = supabase.createClient(window.SUPABASE_URL, window.SUPABASE_KEY);
-  } else if (typeof supabase === 'undefined') {
-    console.warn('Supabase SDK 未加载，使用离线模式');
+  // SDK 独立下载，首页、文章与本地媒体无需等 CDN。
+  function connect() {
+    if (sb || !window.supabase || !window.SUPABASE_URL || !window.SUPABASE_KEY) return;
+    sb = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_KEY);
+    window.sb = sb;
+    listenForAuth();
+    window.dispatchEvent(new Event('site:connected'));
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -339,7 +342,7 @@
    *   4. 隐藏管理员专属元素（管理按钮、管理员徽章）
    *   5. 发送 'auth:logout' 事件
    */
-  if (sb) {
+  function listenForAuth() {
     sb.auth.onAuthStateChange(function(event) {
       if (event === 'SIGNED_IN') {
         _cachedUser = null;
@@ -611,7 +614,7 @@
   function renderMarkdown(md) {
     if (typeof marked === 'undefined') return escHtml(md || '');
     var html = marked.parse(md || '');
-    return typeof window.sanitizeHtml === 'function' ? window.sanitizeHtml(html) : html;
+    return typeof window.sanitizeHtml === 'function' ? window.sanitizeHtml(html) : escHtml(md || '');
   }
   window.renderMarkdown = renderMarkdown;
 
@@ -629,7 +632,9 @@
     return (bytes / 1048576).toFixed(1) + ' MB';
   }
 
-  window.sb            = sb;             // Supabase 客户端
+  window.sb = null;
+  document.getElementById('supabaseSDK')?.addEventListener('load', connect, { once: true });
+  connect();
   window.sbStoragePath = sbStoragePath;  // 生成路径
   window.sbUpload      = sbUpload;       // 上传文件
   window.sbPublicUrl   = sbPublicUrl;    // 公开 URL

@@ -5,7 +5,8 @@ export default defineConfig({
   timeout: 30000,
   retries: 1,
   use: {
-    baseURL: 'http://127.0.0.1:8000',
+    baseURL: process.env.SITE_URL || 'http://127.0.0.1:8000',
+    channel: process.env.PLAYWRIGHT_CHANNEL || undefined,
     viewport: { width: 1280, height: 800 },
     headless: true,
   },

@@ -1,0 +1,19 @@
+# Pages 从仓库根目录发布。源码、自动任务输入及诊断日志无需随网页分发。
+exclude:
+  - scripts
+  - test
+  - docs
+  - node_modules
+  - package.json
+  - package-lock.json
+  - vitest.config.mjs
+  - RLS_POLICIES.sql
+  - README.md
+  - CLAUDE.md
+  - data/admin-overrides.json
+  - data/keyword-bank.json
+  - data/seed-keywords.json
+  - data/no-match-log.json
+  - data/source-health.json
+  - data/seed-stats.json
+  - data/watch-log.json

@@ -18,24 +18,30 @@ export function createCache(fetchFn, ttlMs) {
   var _pending = null;
 
   async function get(forceRefresh) {
-    if (!forceRefresh && _data !== null && Date.now() - _ts < ttlMs) {
-      return _data;
-    }
     if (!forceRefresh && _pending) {
       return _pending;
     }
-    _pending = fetchFn();
-    try {
-      var result = await _pending;
+    if (!forceRefresh && _data !== null && Date.now() - _ts < ttlMs) {
+      return _data;
+    }
+    // 失效或强制刷新后，旧请求即使最后完成也不能回填数据或清掉新请求。
+    const request = Promise.resolve().then(() => fetchFn(!!forceRefresh));
+    const refresh = request.then(result => {
+      if (_pending !== refresh) return get();
       _data = result;
       _ts = Date.now();
       return result;
+    });
+    _pending = refresh;
+    try {
+      return await refresh;
     } finally {
-      _pending = null;
+      if (_pending === refresh) _pending = null;
     }
   }
 
   function invalidate() {
+    _pending = null;
     _data = null;
     _ts   = 0;
   }

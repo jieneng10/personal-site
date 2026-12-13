@@ -19,7 +19,6 @@
   --z-bg-overlay:   -1;   /* 壁纸暗色遮罩 */
   --z-canvas:        0;   /* 樱花飘落画布 */
   --z-avatar-hover:  2;   /* 头像悬停浮层（局部） */
-  --z-announcement:  5;   /* AI 公告弹窗 */
   --z-picker:       10;   /* 壁纸选择器圆点 */
   --z-bgm:          11;   /* BGM 播放器 */
   --z-news:         12;   /* 资讯侧栏 */

@@ -17,7 +17,7 @@
  *   数据消费:
  *     applyWallpaper(idx)     → 读取 items[idx]，设置 body.style.backgroundImage
  *     renderWallpaperDots()   → 读取 items，渲染底部圆点选择器
- *     移动端滑动              → swipeTransition()，同上
+ *     移动端滑动              → applyWallpaper()，同上
  *
  *   数据写入:
  *     addCustomWallpapers()   → 登录用户 → Supabase insert + storage upload
@@ -93,7 +93,15 @@ var DEFAULT_WALLPAPERS = [
  *
  * 第 1 张壁纸没有自带游戏对话框，适合作为新版阅读界面的背景。
  */
-var currentWallpaper = parseInt(localStorage.getItem('wallpaperIdx') || '0');
+var currentWallpaper = Number(localStorage.getItem('wallpaperIdx'));
+if (!Number.isSafeInteger(currentWallpaper) || currentWallpaper < 0) currentWallpaper = 0;
+var defaultItems = DEFAULT_WALLPAPERS.map(function(d, i) {
+  return { id: 'default_' + i, name: d.name, value: 'url(' + d.path + ')', isDefault: true };
+});
+var visibleWallpapers = defaultItems;
+var displayedWallpaper = defaultItems[currentWallpaper] || defaultItems[0];
+var localWallpaperUrls = new Map();
+var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 /**
  * applyWallpaper 的竞态守卫计数器。
@@ -156,10 +164,6 @@ var _wpLastTouchTime = 0; // B-12: 防止 touchend → click 双重触发
  *   降级策略：云失败 → 用默认 + 本地；本地失败 → 只用默认 + 云。
  */
 async function _fetchAllWallpapers() {
-  // 第 1 层：内置默认壁纸（始终可用）
-  var defaults = DEFAULT_WALLPAPERS.map(function(d, i) {
-    return { id: 'default_' + i, name: d.name, value: 'url(' + d.path + ')', isDefault: true };
-  });
 
   var cloudItems = [];
   var localItems = [];
@@ -169,12 +173,13 @@ async function _fetchAllWallpapers() {
   // 游客可以通过其他策略看到公共壁纸（由 Supabase 策略决定）
   if (sb) {
     try {
-      var result = await sb
-        .from('user_files')
-        .select('*')
+      var query = sb.from('user_files')
+        .select('id,name,storage_path')
         .eq('category', 'wallpaper')
         .eq('published', true)
         .order('created_at');
+      if (query.abortSignal && window.AbortSignal?.timeout) query = query.abortSignal(window.AbortSignal.timeout(5000));
+      var result = await query;
       cloudItems = (result.data || []).map(function(c) {
         return {
           id: c.id,
@@ -191,7 +196,7 @@ async function _fetchAllWallpapers() {
   } catch (e) { /* local read failed — skip */ }
 
   // 三源合并，默认壁纸在前，云端其次，本地最后
-  return defaults.concat(cloudItems).concat(localItems);
+  return defaultItems.concat(cloudItems, localItems);
 }
 
 /**
@@ -216,7 +221,6 @@ var _wallpaperCache = createCache
  * 【调用者】
  *   - applyWallpaper() — 切换壁纸时读取
  *   - renderWallpaperDots() — 渲染圆点选择器
- *   - swipeTransition() — 移动端滑动切换
  *   - addCustomWallpapers() — 上传后刷新
  *   - removeCustomWallpaper() — 删除后刷新
  */
@@ -282,9 +286,13 @@ async function _readLocalWallpapers() {
   db.close();
   // 转换为 WallpaperItem 格式
   return rows.map(function(r) {
-    // 优先使用 dataUrl；否则从 ArrayBuffer 创建 Blob URL
-    var url = r.dataUrl || (r.data ? URL.createObjectURL(new Blob([r.data], { type: r.type || 'image/png' })) : '');
-    return { id: 'local_wp_' + (r.id || r.addedAt), name: r.name, value: 'url(' + url + ')', isDefault: false };
+    var id = 'local_wp_' + (r.id || r.addedAt);
+    var key = db.name + ':' + id;
+    if (!r.dataUrl && r.data && !localWallpaperUrls.has(key)) {
+      localWallpaperUrls.set(key, URL.createObjectURL(new Blob([r.data], { type: r.type || 'image/png' })));
+    }
+    var url = r.dataUrl || localWallpaperUrls.get(key) || '';
+    return { id: id, name: r.name, value: 'url(' + url + ')', isDefault: false };
   });
 }
 
@@ -315,181 +323,97 @@ async function _deleteLocalWallpaper(id) {
     tx.oncomplete = res; tx.onerror = function() { rej(tx.error); };
   });
   db.close();
+  var urlKey = db.name + ':' + id;
+  if (localWallpaperUrls.has(urlKey)) {
+    URL.revokeObjectURL(localWallpaperUrls.get(urlKey));
+    localWallpaperUrls.delete(urlKey);
+  }
 }
 
-// =========================================================================
-// Apply wallpaper to body background
-// =========================================================================
+// 背景与手机首页缩略图共用当前壁纸。
+function paintWallpaper(wp) {
+  document.body.style.backgroundImage = wp.value;
+  // 自定义属性中的相对 URL 在使用它的 CSS 文件目录下解析。
+  var path = wp.value.slice(4, -1);
+  document.documentElement.style.setProperty('--current-wallpaper', 'url("' + new URL(path, document.baseURI).href + '")');
+  displayedWallpaper = wp;
+}
 
-/**
- * 将 body 背景切换到指定索引的壁纸。
- *
- * 【它做什么】
- *   读取壁纸列表 → 取出对应 WallpaperItem → 设置 document.body.style.backgroundImage。
- *   桌面端使用双层交叉淡入淡出动画（bgLayer → body），移动端或 instant 模式直接切换。
- *
- * 【交叉淡入淡出流程（桌面端）】
- *   1. 用 Image 对象预加载壁纸
- *   2. onload: 将 bgLayer（前景层）的 background 设为新壁纸，opacity → 1
- *   3. 850ms 后：body 的 background 切换为新壁纸
- *   4. 等两帧后：bgLayer opacity → 0（通过 CSS transition 平滑过渡）
- *   5. 如果 1.5s 内图片未加载完成，直接切换（防止卡住）
- *
- * 【为什么需要 bgLayer】
- *   body 的 backgroundImage 直接切换是瞬间的，没有过渡效果。
- *   bgLayer 是一个绝对定位的覆盖层，通过 opacity CSS transition 实现从
- *   旧壁纸到新壁纸的平滑交叉淡入淡出。
- *
- * 【输入】
- *   idx     — 壁纸在合并列表中的索引（0-based）
- *   instant — 是否跳过动画直接切换（默认 false）
- *
- * 【副作用】
- *   - 修改 document.body.style.backgroundImage
- *   - 修改 #bgLayer 的 opacity 和 backgroundImage
- *   - 更新 localStorage 中的 wallpaperIdx
- *   - 更新模块级 currentWallpaper 变量
- *   - 调用 renderWallpaperDots() 更新圆点选择器
- *
- * 【调用者】
- *   - 圆点选择器 click 事件
- *   - 移动端滑动 touchend 事件（通过 swipeTransition）
- *   - addCustomWallpapers() — 上传后自动切换到新壁纸
- *   - removeCustomWallpaper() — 删除后调整索引
- *   - settings.js — 用户从设置面板切换
- *   - admin.js — 管理员切换壁纸
- */
+// 新壁纸已加载后才替换。取消慢网络下强制切换到未加载图片的超时逻辑。
 async function applyWallpaper(idx, instant) {
-  currentWallpaper = idx;
-  // 竞态守卫：自增计数
   var gen = ++_wallpaperGen;
-
-  var items = await getAllWallpapers();
-  // 如果 async 期间有新的 applyWallpaper 调用，放弃本次
-  if (gen !== _wallpaperGen) return;
-
-  // 无壁纸可用时清空背景
-  if (!items || items.length === 0) {
-    document.body.style.backgroundImage = 'none';
-    var bgLayer0 = document.getElementById('bgLayer');
-    if (bgLayer0) bgLayer0.style.opacity = '0';
-    return;
-  }
-
-  // 索引越界保护：回卷到 0
-  if (idx >= items.length) currentWallpaper = 0;
-
-  var wp = items[currentWallpaper];
-  // 从 CSS url() 中提取纯 URL 字符串（用于 Image 预加载）
-  var url = wp.value.replace(/^url\(["']?/, '').replace(/["']?\)$/, '');
-  var bgLayer = document.getElementById('bgLayer');
-  var isMobile = window.innerWidth < 540;
-
-  if (isMobile || instant || !url) {
-    // 移动端或即时模式：跳过交叉淡入淡出动画
+  var items = visibleWallpapers;
+  if (!items[idx]) {
+    items = await getAllWallpapers();
     if (gen !== _wallpaperGen) return;
-    if (url && !instant) {
-      // 有 URL 但非 instant：预加载后设置（避免白屏闪烁）
-      var preload = new Image();
-      preload.onload = function() {
-        if (gen !== _wallpaperGen) return;
-        document.body.style.backgroundImage = wp.value;
-      };
-      preload.src = url;
-    } else {
-      // instant 或无 URL：直接设置
-      document.body.style.backgroundImage = wp.value;
-    }
-    if (bgLayer) bgLayer.style.opacity = '0';
-  } else if (url) {
-    // 桌面端交叉淡入淡出动画
-    var img = new Image();
-    img.onload = function() {
-      if (gen !== _wallpaperGen) return;
-      // 阶段 1: 将新壁纸加载到 bgLayer 并显示（opacity 1）
-      if (bgLayer) {
-        bgLayer.style.backgroundImage = wp.value;
-        bgLayer.style.opacity = '1';
-      }
-      // 阶段 2: 850ms 后切换 body 背景 + 淡出 bgLayer
-      setTimeout(function() {
-        if (gen !== _wallpaperGen) return;
-        document.body.style.backgroundImage = wp.value;
-        // 等待两帧确保 body 背景已渲染，再淡出 bgLayer
-        requestAnimationFrame(function() {
-          requestAnimationFrame(function() {
-            if (gen !== _wallpaperGen) return;
-            if (bgLayer) bgLayer.style.opacity = '0';
-          });
-        });
-      }, 850);
-    };
-    img.src = url;
-
-    // 超时保护：1.5s 后如果图片仍未加载完成，强制切换
-    setTimeout(function() {
-      if (!img.complete) {
-        if (gen !== _wallpaperGen) return;
-        document.body.style.backgroundImage = wp.value;
-        if (bgLayer) bgLayer.style.opacity = '0';
-      }
-    }, 1500);
+    visibleWallpapers = items;
+    if (!items[idx]) idx = 0;
   }
-
-  // 持久化当前壁纸索引到 localStorage
+  currentWallpaper = idx;
+  var wp = items[idx];
+  var layer = document.getElementById('bgLayer');
+  if (layer) layer.style.opacity = '0';
+  if (displayedWallpaper.value !== wp.value) {
+    var loaded = await new Promise(function(resolve) {
+      var img = new Image();
+      img.onload = function() { resolve(true); };
+      img.onerror = function() { resolve(false); };
+      img.src = wp.value.slice(4, -1);
+    });
+    if (gen !== _wallpaperGen) return;
+    if (!loaded) {
+      currentWallpaper = Math.max(0, items.findIndex(function(item) { return item.id === displayedWallpaper.id; }));
+      if (items[currentWallpaper].id !== displayedWallpaper.id) paintWallpaper(items[currentWallpaper]);
+      drawWallpaperDots(items);
+      showToast('壁纸加载失败，已保留原背景', 'warn');
+      return;
+    }
+  }
+  if (instant || reducedMotion.matches || !layer || window.innerWidth <= 540 || displayedWallpaper.value === wp.value) {
+    paintWallpaper(wp);
+  } else {
+    layer.style.transition = 'opacity 320ms ease';
+    layer.style.backgroundImage = wp.value;
+    layer.style.opacity = '1';
+    setTimeout(function() {
+      if (gen !== _wallpaperGen) return;
+      paintWallpaper(wp);
+      layer.style.opacity = '0';
+    }, 340);
+  }
   safeSetItem('wallpaperIdx', currentWallpaper);
-  // 更新圆点选择器的激活状态
-  if (gen === _wallpaperGen) renderWallpaperDots();
+  drawWallpaperDots(items);
 }
 
-/**
- * 渲染底部左侧的壁纸圆点选择器。
- *
- * 【它做什么】
- *   读取壁纸列表 → 为每张壁纸生成一个带缩略图的圆点按钮
- *   → 标记当前激活的圆点 → 自定义壁纸额外显示删除按钮
- *   → 渲染上传按钮（+） → 预加载相邻壁纸（优化切换体验）
- *
- * 【副作用】
- *   修改 #wallpaperPicker 的 innerHTML（完全重绘）
- *
- * 【调用者】
- *   - applyWallpaper() — 每次切换壁纸后更新选中状态
- *   - swipeTransition() — 移动端滑动后更新
- *
- * 【为什么预加载相邻壁纸】
- *   用户最可能的操作是切换到上一张或下一张。
- *   提前加载这两张到浏览器缓存，切换时 Image.onload 几乎是同步的，
- *   消除白屏等待时间。
- */
+// 仅当前选项或鼠标/键盘指向的选项加载背景，不在页面打开时预取相邻大图。
+function drawWallpaperDots(items) {
+  var picker = document.getElementById('wallpaperPicker');
+  var focusIdx = document.activeElement?.closest('.wp-dot')?.dataset.wpIdx;
+  var uploadFocused = document.activeElement?.id === 'wpUploadBtn';
+  picker.innerHTML = items.map(function(wp, i) {
+    var delBtn = !wp.isDefault ? '<button type="button" class="delete-custom" aria-label="删除 ' + escHtml(wp.name) +
+      '" data-remove-wp-id="' + escHtml(String(wp.id)) + '">✕</button>' : '';
+    var active = i === currentWallpaper;
+    return '<div class="wp-dot' + (active ? ' active' : '') + (!wp.isDefault ? ' custom' : '') + '"' +
+      ' role="button" tabindex="0" aria-pressed="' + active + '" aria-label="' + escHtml(wp.name) + '"' +
+      ' title="' + escHtml(wp.name) + '" data-wp-idx="' + i + '">' + delBtn + '</div>';
+  }).join('') + '<button type="button" class="wp-upload-btn" id="wpUploadBtn" aria-label="上传自定义壁纸" title="上传自定义壁纸">+</button>';
+  var active = picker.querySelector('.active');
+  if (active) active.style.background = items[currentWallpaper].value + ' center/cover';
+  if (uploadFocused) document.getElementById('wpUploadBtn').focus({ preventScroll: true });
+  if (focusIdx != null) picker.children[Math.min(Number(focusIdx), items.length - 1)].focus({ preventScroll: true });
+}
+
 async function renderWallpaperDots() {
   var gen = ++_wallpaperDotsGen;
-  var picker = document.getElementById('wallpaperPicker');
   var items = await getAllWallpapers();
-  // B-5: 竞态守卫，快速连切时放弃过期渲染
   if (gen !== _wallpaperDotsGen) return;
-
-  // 为每张壁纸生成圆点：仅当前激活的使用图片背景，其余用纯色占位。
-  // 全尺寸 webp 当 28px 圆点背景浪费带宽（6×~180KB≈1MB）。
-  // hover 时懒加载图片。
-  var dots = items.map(function(wp, i) {
-    var delBtn = !wp.isDefault ? '<span class="delete-custom" data-remove-wp-id="' + wp.id + '">✕</span>' : '';
-    var bg = (i === currentWallpaper) ? wp.value : 'var(--card-bg)';
-    return '<div class="wp-dot' + (i === currentWallpaper ? ' active' : '') + (!wp.isDefault ? ' custom' : '') + '"' +
-      ' style="background:' + bg + ';background-size:cover;background-position:center;"' +
-      ' title="' + escHtml(wp.name) + '" data-wp-idx="' + i + '" data-wp-url="' + escHtml(wp.value) + '">' + delBtn + '</div>';
-  }).join('');
-
-  // 渲染圆点 + 上传按钮
-  picker.innerHTML = dots + '<div class="wp-upload-btn" id="wpUploadBtn" title="上传自定义壁纸">+</div>';
-
-  // 预加载相邻壁纸（左右各一张）
-  var next = currentWallpaper + 1 < items.length ? currentWallpaper + 1 : 0;
-  var prev = currentWallpaper - 1 >= 0 ? currentWallpaper - 1 : items.length - 1;
-  [next, prev].forEach(function(i) {
-    var u = items[i].value.replace(/^url\(["']?/, '').replace(/["']?\)$/, '');
-    if (u) { var pre = new Image(); pre.src = u; }
-  });
+  visibleWallpapers = items;
+  drawWallpaperDots(items);
+  // 自定义壁纸依赖异步列表。等待期间若用户已切换，则保留新选择。
+  if (!_wallpaperGen && currentWallpaper >= defaultItems.length) {
+    await applyWallpaper(items[currentWallpaper] ? currentWallpaper : 0, true);
+  }
 }
 
 /**
@@ -622,9 +546,8 @@ async function addCustomWallpapers(fileList) {
     invalidateWallpaperCache();
     // B-6: 缓存失效后重新拉取，用最新数据算索引，避免旧 items.length
     var freshItems = await getAllWallpapers();
-    currentWallpaper = freshItems.length - 1;
-    safeSetItem('wallpaperIdx', currentWallpaper);
-    applyWallpaper(currentWallpaper);
+    visibleWallpapers = freshItems;
+    await applyWallpaper(freshItems.length - 1);
   }
 }
 
@@ -702,12 +625,12 @@ async function removeCustomWallpaper(id) {
     return;
   }
 
-  // 删除后刷新列表
+  // 删除前面的壁纸时保持当前选择。
   invalidateWallpaperCache();
   var items = await getAllWallpapers();
-  if (currentWallpaper >= items.length) currentWallpaper = Math.max(0, items.length - 1);
-  safeSetItem('wallpaperIdx', currentWallpaper);
-  applyWallpaper(currentWallpaper);
+  var index = items.findIndex(function(item) { return item.id === displayedWallpaper.id; });
+  visibleWallpapers = items;
+  await applyWallpaper(index < 0 ? Math.min(currentWallpaper, items.length - 1) : index, true);
 }
 
 // =========================================================================
@@ -732,38 +655,22 @@ async function removeCustomWallpaper(id) {
  *   - saveAvatar() 上传成功后调用
  *   - 用户登录成功后调用
  */
+var avatarGeneration = 0;
 async function applyAvatar() {
+  var gen = ++avatarGeneration;
   var avatarEl = document.getElementById('avatarDisplay');
-  var defaultUrl = 'static/images/default-avatar.png';
-
-  // Supabase 不可用 → 默认头像
-  if (!sb) {
-    avatarEl.style.backgroundImage = 'url(' + defaultUrl + ')';
-    avatarEl.textContent = '';
-    return;
-  }
-
+  avatarEl.style.backgroundImage = 'url(static/images/default-avatar.webp)';
+  avatarEl.textContent = '';
+  if (!sb || !window._isLoggedIn) return;
   try {
     var user = await getCachedUser();
-    // 未登录 → 默认头像
-    if (!user) {
-      avatarEl.style.backgroundImage = 'url(' + defaultUrl + ')';
-      avatarEl.textContent = '';
-      return;
-    }
-
-    // 查询 avatars 表
+    if (!user || gen !== avatarGeneration) return;
     var result = await sb.from('avatars').select('storage_path').eq('user_id', user.id);
-    if (result.data && result.data.length > 0) {
-      avatarEl.style.backgroundImage = 'url(' + sbPublicUrl('avatars', result.data[0].storage_path) + ')';
-    } else {
-      avatarEl.style.backgroundImage = 'url(' + defaultUrl + ')';
-    }
-  } catch (e) {
-    avatarEl.style.backgroundImage = 'url(' + defaultUrl + ')';
-  }
-  // 清空可能存在的文字内容（头像用背景图显示，不需要文字）
-  avatarEl.textContent = '';
+    if (gen !== avatarGeneration || !window._isLoggedIn || !result.data?.length) return;
+    var url = sbPublicUrl('avatars', result.data[0].storage_path);
+    // 云端图片失效时仍显示默认头像。
+    avatarEl.style.backgroundImage = 'url(' + url + '), url(static/images/default-avatar.webp)';
+  } catch (e) { /* 保留默认头像 */ }
 }
 
 /**
@@ -855,6 +762,9 @@ async function saveAvatar(file) {
  *   只有 counter 归零时才移除样式，正确反映"鼠标是否还在 picker 区域内"。
  */
 function bindWallpaperEvents() {
+  // 首屏无需等待云端或 IndexedDB。
+  paintWallpaper(displayedWallpaper);
+  drawWallpaperDots(defaultItems);
   // 文件选择上传
   document.getElementById('wallpaperInput').addEventListener('change', async function() {
     if (this.files.length > 0) {
@@ -893,14 +803,18 @@ function bindWallpaperEvents() {
     }
   });
 
-  // 懒加载：hover 非激活圆点时加载其壁纸图片
-  picker.addEventListener('mouseover', function(e) {
-    var dot = e.target.closest('.wp-dot[data-wp-url]:not(.active)');
-    if (!dot) return;
-    var url = dot.getAttribute('data-wp-url');
-    if (!url || dot.dataset.wpLoaded) return;
-    dot.dataset.wpLoaded = '1';
-    dot.style.background = url + ' center/cover';
+  function previewWallpaper(e) {
+    var dot = e.target.closest('.wp-dot:not(.active)');
+    if (!dot || dot.style.backgroundImage) return;
+    var wp = visibleWallpapers[Number(dot.dataset.wpIdx)];
+    if (wp) dot.style.background = wp.value + ' center/cover';
+  }
+  picker.addEventListener('mouseover', previewWallpaper);
+  picker.addEventListener('focusin', previewWallpaper);
+  picker.addEventListener('keydown', function(e) {
+    if (!e.target.matches('.wp-dot') || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    e.target.click();
   });
 
   // 拖拽上传事件
@@ -1007,9 +921,9 @@ Object.defineProperty(window, 'currentWallpaper', {
  *
  * 【它做什么】
  *   在移动端（<=540px 宽度）监听全局 touch 事件：
- *   - touchstart: 记录起始坐标，预加载相邻壁纸
+ *   - touchstart: 记录起始坐标
  *   - touchmove:  判断滑动方向（水平 vs 垂直），水平滑动时实时偏移背景位置
- *   - touchend:   如果水平滑动距离 >= 50px，切换到相邻壁纸并执行交叉淡入淡出
+ *   - touchend:   如果水平滑动距离 >= 50px，切换到相邻壁纸
  *   - touchcancel: 清理状态
  *
  * 【为什么不在非交互区域也能滑动】
@@ -1036,83 +950,8 @@ Object.defineProperty(window, 'currentWallpaper', {
    *   页面滚动、按钮点击、模态框操作等产生手势冲突。
    */
   function isInteractingWithUI(target) {
-    return target.closest('.sidebar, .content-panel, .modal-overlay:not(.hidden), .wallpaper-picker, .bgm-player, #sakuraCanvas, button, input, textarea, select, a');
+    return target.closest('.sidebar, .content-panel, .news-sidebar, .modal-overlay, .wallpaper-picker, .bgm-player, #sakuraCanvas, button, input, textarea, select, a');
   }
-
-  /**
-   * 预加载相邻壁纸（左右各一张），优化滑动切换后的视觉体验。
-   */
-  function preloadAdjacent() {
-    getAllWallpapers().then(function(items) {
-      if (!items || items.length < 2) return;
-      var next = currentWallpaper + 1 < items.length ? currentWallpaper + 1 : 0;
-      var prev = currentWallpaper - 1 >= 0 ? currentWallpaper - 1 : items.length - 1;
-      [next, prev].forEach(function(i) {
-        var u = items[i].value.replace(/^url\(["']?/, '').replace(/["']?\)$/, '');
-        if (u) { var img = new Image(); img.src = u; }
-      });
-    });
-  }
-
-  /**
-   * 执行滑动切换壁纸的动画。
-   *
-   * 【与 applyWallpaper 的区别】
-   *   swipeTransition 是独立实现的交叉淡入淡出，不使用 applyWallpaper。
-   *   因为它有自己的动画参数（0.45s 淡入 / 0.8s 淡出）和回调时序，
-   *   且需要与滑动手势的视觉反馈配合。
-   *
-   * 【输入】
-   *   targetIdx — 目标壁纸在列表中的索引
-   *   items     — 壁纸列表（从 getAllWallpapers 获取，避免 async 竞态）
-   */
-  function swipeTransition(targetIdx, items) {
-    var wp = items[targetIdx];
-    var url = wp.value.replace(/^url\(["']?/, '').replace(/["']?\)$/, '');
-    var bgLayer = document.getElementById('bgLayer');
-
-    var prev = currentWallpaper;
-    currentWallpaper = targetIdx;
-    safeSetItem('wallpaperIdx', currentWallpaper);
-    renderWallpaperDots();
-
-    if (!url || !bgLayer) {
-      document.body.style.backgroundImage = wp.value || '';
-      preloadAdjacent();
-      return;
-    }
-
-    var gen = ++_wallpaperGen;
-    var img = new Image();
-    img.onload = function() {
-      if (gen !== _wallpaperGen) return;
-      // 淡入阶段：bgLayer 显示新壁纸（0.45s transition）
-      bgLayer.style.backgroundImage = wp.value;
-      bgLayer.style.transition = 'opacity 0.45s ease';
-      bgLayer.style.opacity = '1';
-
-      // 500ms 后切换 body 背景并淡出 bgLayer（0.8s transition）
-      setTimeout(function() {
-        if (gen !== _wallpaperGen) return;
-        document.body.style.backgroundImage = wp.value;
-        bgLayer.style.transition = 'opacity 0.8s ease-in-out';
-        bgLayer.style.opacity = '0';
-      }, 500);
-    };
-    img.src = url;
-
-    // 超时保护：2s 后如果图片仍未加载完成，强制切换
-    setTimeout(function() {
-      if (!img.complete && gen === _wallpaperGen) {
-        document.body.style.backgroundImage = wp.value;
-        bgLayer.style.opacity = '0';
-      }
-    }, 2000);
-
-    preloadAdjacent();
-  }
-
-  // touchstart: 记录起始坐标，预加载相邻壁纸
   document.addEventListener('touchstart', function(e) {
     if (!isMobile() || e.touches.length !== 1) return; // 非移动端或多指 → 忽略
     if (isInteractingWithUI(e.target)) return;          // 交互元素 → 忽略
@@ -1120,7 +959,6 @@ Object.defineProperty(window, 'currentWallpaper', {
     _touchStartY = e.touches[0].clientY;
     _touchActive = true;
     _touchSwiping = false;
-    preloadAdjacent(); // 提前加载，优化切换体验
   }, { passive: true });
 
   // touchmove: 判断滑动方向，实时偏移背景位置作为视觉反馈
@@ -1144,6 +982,7 @@ Object.defineProperty(window, 'currentWallpaper', {
 
     // 确认为水平滑动 → 阻止默认行为（防止页面回弹/返回手势）
     e.preventDefault();
+    if (reducedMotion.matches) return;
     // 实时偏移背景位置，给用户视觉反馈（最多偏移 ±60%）
     var shift = (dx / window.innerWidth) * 60;
     document.body.style.backgroundPositionX = 'calc(50% - ' + shift + '%)';
@@ -1167,19 +1006,8 @@ Object.defineProperty(window, 'currentWallpaper', {
     // 未确认为滑动 或 滑动距离不足 → 不触发切换
     if (!wasSwiping || Math.abs(dx) < SWIPE_THRESHOLD) return;
 
-    // 异步获取壁纸列表并执行切换
-    getAllWallpapers().then(function(items) {
-      if (!items || items.length < 2) return;
-      var target;
-      if (dx > 0) {
-        // 向右滑 → 上一张（循环）
-        target = currentWallpaper - 1 >= 0 ? currentWallpaper - 1 : items.length - 1;
-      } else {
-        // 向左滑 → 下一张（循环）
-        target = currentWallpaper + 1 < items.length ? currentWallpaper + 1 : 0;
-      }
-      swipeTransition(target, items);
-    });
+    var count = visibleWallpapers.length;
+    if (count > 1) applyWallpaper((currentWallpaper + (dx > 0 ? -1 : 1) + count) % count);
   }, { passive: true });
 
   // touchcancel: 清理手势状态

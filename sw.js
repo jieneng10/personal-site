@@ -1,27 +1,7 @@
-/**
- * Service Worker — 三层离线缓存策略
- *
- * 【策略说明】
- *   ① 核心文件（HTML/CSS/JS/JSON）— Cache-First
- *     安装时立即缓存，后续优先使用缓存，后台更新。
- *     保障离线可用，首屏秒开。
- *
- *   ② 大文件（BGM/壁纸）— Network-First
- *     优先从网络获取新鲜版本，网络失败时回退到缓存。
- *     避免安装时一次性下载 30MB+ 的音频文件。
- *
- *   ③ Supabase API — 永不缓存
- *     数据请求永远走网络，确保内容实时。
- *
- * 【缓存版本命名】
- *   ASSETS 列表由 scripts/build.js 自动生成并替换。
- *   构建时按文件内容生成缓存名，旧版本由 activate 清理。
- */
+/** 只缓存当前站点清单中的公开资源。构建时替换缓存版本及清单。 */
+var CACHE_CORE = 'ps-core-v15';
+var CACHE_MEDIA = 'ps-media-v15';
 
-var CACHE_CORE = 'ps-core-v14';   // 源码默认值；构建时替换为内容哈希
-var CACHE_MEDIA = 'ps-media-v14'; // 源码默认值；构建时替换为内容哈希
-
-// 核心文件列表——构建脚本构建时自动替换
 var ASSETS = [
   '/personal-site/',
   '/personal-site/index.html',
@@ -47,6 +27,7 @@ var ASSETS = [
   '/personal-site/js/settings.js',
   '/personal-site/js/nav.js',
   '/personal-site/js/main.js',
+  '/personal-site/js/home.js',
   '/personal-site/js/comments.js',
   '/personal-site/js/i18n.js',
   '/personal-site/js/anime-news.js',
@@ -54,11 +35,11 @@ var ASSETS = [
   '/personal-site/js/event-bus.mjs',
   '/personal-site/js/cache.mjs',
   '/personal-site/js/supabase.mjs',
-  '/personal-site/js/bundle.min.js',
   '/personal-site/data/articles.json',
   '/personal-site/data/anime-news.json',
   '/personal-site/data/i18n/zh-CN.json',
-  '/personal-site/static/images/default-avatar.png',
+  '/personal-site/static/images/default-avatar.webp',
+  '/personal-site/static/images/reading.webp',
   '/personal-site/static/wallpapers/1.webp',
   '/personal-site/static/wallpapers/2.webp',
   '/personal-site/static/wallpapers/3.webp',
@@ -70,104 +51,69 @@ var ASSETS = [
   '/personal-site/static/bgm/riya_one.mp3',
 ];
 
-// ─── 大文件（Network-First）路径模式 ───
-var MEDIA_PATTERNS = [/\/bgm\//, /\/wallpapers\//];
-
-// 构建清单以部署路径记录；本地根目录预览时映射到当前 SW scope。
+// /personal-site/ 部署和根目录预览共用这份清单。
 function scopedAssetUrl(asset) {
   return new URL(asset.replace(/^\/personal-site\//, ''), self.registration.scope).href;
 }
 
-// ═══════════════════════════════════════════════════════════
-// Install — 只预缓存核心文件
-// ═══════════════════════════════════════════════════════════
+var publicUrls = new Set(ASSETS.map(scopedAssetUrl));
+publicUrls.add(self.registration.scope); // 构建清单只包含文件，离线启动还需要首页目录。
+var mediaPath = /\/static\/(?:bgm|wallpapers)\//;
+var lazyPath = /\/(?:admin|reset-password|404)\.html$|\/js\/(?:admin|cloud|comments)\.js$/;
 
-self.addEventListener('install', function(e) {
-  e.waitUntil(
-    caches.open(CACHE_CORE).then(function(cache) {
-      // 只缓存非媒体文件
-      var coreAssets = ASSETS.filter(function(a) {
-        return !MEDIA_PATTERNS.some(function(re) { return re.test(a); });
-      }).map(scopedAssetUrl);
-      return cache.addAll(coreAssets).catch(function(err) {
-        console.error('[sw] pre-cache failed, falling back to per-file:', err);
-        // fallback: cache files individually so one 404 doesn't block all
-        return Promise.allSettled(coreAssets.map(function(url) {
-          return cache.add(url).catch(function(e) { console.warn('[sw] skip', url, e); });
-        }));
-      });
-    })
-  );
-  self.skipWaiting();
+self.addEventListener('install', function(event) {
+  event.waitUntil((async function() {
+    var cache = await caches.open(CACHE_CORE);
+    // 单个资源缺失时其余文件仍可离线使用，避免 addAll 失败后整批重复请求。
+    var core = Array.from(publicUrls).filter(url => !mediaPath.test(url) && !lazyPath.test(url));
+    await Promise.all(core.map(url => cache.add(url).catch(() => console.warn('[sw] skip', url))));
+    await self.skipWaiting();
+  })());
 });
 
-// ═══════════════════════════════════════════════════════════
-// Activate — 清除旧版本缓存
-// ═══════════════════════════════════════════════════════════
-
-self.addEventListener('activate', function(e) {
-  e.waitUntil(
-    caches.keys().then(function(keys) {
-      return Promise.all(
-        keys.filter(function(k) {
-          return (k.startsWith('ps-core-') || k.startsWith('ps-media-')) &&
-            k !== CACHE_CORE && k !== CACHE_MEDIA;
-        }).map(function(k) { return caches.delete(k); })
-      );
-    })
-  );
-  self.clients.claim();
+self.addEventListener('activate', function(event) {
+  event.waitUntil((async function() {
+    var names = await caches.keys();
+    await Promise.all(names.filter(name =>
+      /^(?:ps-core-|ps-media-)/.test(name) && name !== CACHE_CORE && name !== CACHE_MEDIA
+    ).map(name => caches.delete(name)));
+    await self.clients.claim();
+  })());
 });
 
-// ═══════════════════════════════════════════════════════════
-// Fetch — 按文件类型选择缓存策略
-// ═══════════════════════════════════════════════════════════
+self.addEventListener('fetch', function(event) {
+  var request = event.request;
+  // 严格匹配完整 URL，跳过带查询参数的登录回调和其他同源应用。
+  if (request.method !== 'GET' || !publicUrls.has(request.url) ||
+      request.headers?.has('authorization') || request.cache === 'no-store') return;
 
-self.addEventListener('fetch', function(e) {
-  if (e.request.method !== 'GET') return;
+  var media = mediaPath.test(request.url);
+  var cache = caches.open(media ? CACHE_MEDIA : CACHE_CORE).catch(() => null);
+  var cached = cache.then(store => store?.match(request)).catch(() => null);
+  var fresh = fetch(request).catch(() => null);
+  // 后台写入由 waitUntil 保活，配额不足不影响本次请求。分段音频不能替换完整文件。
+  event.waitUntil(fresh.then(response => {
+    if (response?.status !== 200 || response.redirected ||
+        /\b(?:no-store|private)\b/i.test(response.headers.get('cache-control') || '')) return;
+    var copy = response.clone();
+    return cache.then(store => store?.put(request, copy));
+  }).catch(() => console.warn('[sw] cache update failed')));
 
-  // 第三方 API、CDN 和 Storage 交给浏览器；本站缓存只处理同源资源。
-  if (new URL(e.request.url).origin !== self.location.origin) return;
-
-  // 判断是否为大文件（BGM/壁纸）
-  var isMedia = MEDIA_PATTERNS.some(function(re) { return re.test(e.request.url); });
-
-  if (isMedia) {
-    // ② Network-First：大文件优先用网络
-    e.respondWith(
-      fetch(e.request).then(function(res) {
-        // 网络成功 → 更新缓存（后台）
-        if (res && res.status === 200) {
-          var clone = res.clone();
-          caches.open(CACHE_MEDIA).then(function(c) { c.put(e.request, clone); });
-        }
-        return res;
-      }).catch(function() {
-        // 网络失败 → 回退到缓存
-        return caches.open(CACHE_MEDIA).then(function(cache) {
-          return cache.match(e.request);
-        }).then(function(cached) {
-          return cached || new Response('Offline', { status: 503 });
-        });
-      })
-    );
-  } else {
-    // ① Cache-First：核心文件优先用缓存
-    e.respondWith(
-      caches.open(CACHE_CORE).then(function(cache) { return cache.match(e.request); }).then(function(cached) {
-        var fetched = fetch(e.request).then(function(res) {
-          // 网络成功 → 更新缓存（后台静默）
-          if (res && res.status === 200) {
-            var clone = res.clone();
-            caches.open(CACHE_CORE).then(function(c) { c.put(e.request, clone); });
-          }
-          return res;
-        }).catch(function() {
-          // 网络失败 → 返回缓存或离线提示
-          return cached || new Response('Offline', { status: 503 });
-        });
-        return cached || fetched;
-      })
-    );
-  }
+  event.respondWith((async function() {
+    // 页面、数据和媒体先取网络，脚本及样式优先返回缓存并后台更新。
+    var networkFirst = media || request.url === self.registration.scope ||
+      /\.(?:html|json|xml)$/.test(request.url) || request.cache === 'reload';
+    if (!networkFirst) {
+      var hit = await cached;
+      if (hit) return hit;
+    }
+    var response = await fresh;
+    if (response && response.status < 500) return response;
+    // 手动刷新资讯时让调用者知道失败，避免把离线旧数据当成更新成功。
+    if (!(request.cache === 'reload' && request.url.endsWith('/data/anime-news.json'))) {
+      var fallback = await cached;
+      if (fallback) return fallback;
+    }
+    return response || new Response('Offline', { status: 503 });
+  })());
 });

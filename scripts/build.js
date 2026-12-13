@@ -2,7 +2,7 @@
  * personal-site 构建脚本
  *
  * 职责：
- *   1. 用 esbuild 打包所有 JS 模块（IIFE → 单文件 bundle）
+ *   1. 用 esbuild 生成首屏入口与按需加载的模块
  *   2. 扫描 dist/ 目录，自动生成 sw.js 的 ASSETS 列表
  *   3. 复制静态文件（HTML / CSS / 图片 / 音频 / 数据）
  *
@@ -46,11 +46,6 @@ const STATIC_FILES = [
   'data/articles.json',
   'data/anime-news.json',
   'data/i18n/zh-CN.json',
-  // ESM wrappers (stage 1)
-  'js/config.mjs',
-  'js/event-bus.mjs',
-  'js/cache.mjs',
-  'js/supabase.mjs',
 ];
 
 const STATIC_DIRS = [
@@ -86,7 +81,7 @@ for (const { src, dest } of STATIC_DIRS) {
 // ① IIFE 基础层（classic scripts，通过 window.xxx 通信）
 //    直接复制，在 HTML 中以 <script defer> 加载
 // ② ESM 业务层（import/export，入口 js/main.js）
-//    esbuild 从入口解析 import 图 → tree-shaking → bundle → 单个 .min.js
+//    esbuild 从入口解析 import 图 → tree-shaking → bundle → 主入口与按需模块
 //    在 HTML 中以 <script type="module"> 加载
 
 console.log('Building JS...');
@@ -106,9 +101,14 @@ console.log('  ✓ IIFE foundation: ' + IIFE_FILES.join(', '));
 // ─── ② ESM bundle（entry: js/main.js）──────────────────────
 try {
   await esbuild.build({
-    entryPoints: [path.join(ROOT, 'js', 'main.js')],
+    entryPoints: {
+      'bundle.min': path.join(ROOT, 'js', 'main.js'),
+      ...Object.fromEntries(['admin', 'cloud', 'comments'].map(name => [name, path.join(ROOT, 'js', name + '.js')])),
+    },
     bundle: true,
-    outfile: path.join(outDir, 'bundle.min.js'),
+    outdir: outDir,
+    splitting: true,
+    chunkNames: 'shared-[hash]',
     minify: true,
     target: 'es2020',
     format: 'esm',
@@ -122,6 +122,12 @@ try {
 }
 
 // ============================================================
+// HTML 和 modulepreload 共用一个入口，保留原有 SDK 的 async 和基础脚本的 defer。
+const entry = path.join(DIST, 'index.html');
+const html = fs.readFileSync(entry, 'utf-8');
+if (!html.includes('src="js/main.js"')) throw new Error('找不到页面模块入口');
+fs.writeFileSync(entry, html.replaceAll('"js/main.js"', '"js/bundle.min.js"'));
+
 // 3. 自动生成 Service Worker ASSETS 列表
 // ============================================================
 console.log('Generating SW manifest...');
@@ -143,9 +149,8 @@ function scanDist(dir, base) {
 }
 
 const allAssets = scanDist(DIST, '').sort();
-// 仅保留 bundle.min.js（构建产物），排除 bundle.js（开发调试用）
-const assetList = allAssets
-  .filter(function(f) { return f !== 'js/bundle.js'; })
+const assetList = ['', ...allAssets]
+  .filter(f => f !== 'static/images/default-avatar.png')
   .map(function(f) { return `  '/personal-site/${f}'`; })
   .join(',\n');
 
@@ -160,7 +165,7 @@ const newAssets = `var ASSETS = [\n${assetList}\n];`;
 if (assetsRegex.test(swContent)) {
   swContent = swContent.replace(assetsRegex, newAssets);
 } else {
-  console.warn('  ⚠ 未找到 ASSETS 数组，请手动检查 sw.js');
+  throw new Error('未找到 SW 预缓存清单');
 }
 
 // 缓存名由内容决定。固定的模板版本号在连续构建时会重复，导致旧缓存不更新。
@@ -178,37 +183,6 @@ swContent = swContent.replace(/var CACHE_MEDIA = '[^']*'/, `var CACHE_MEDIA = 'p
 
 fs.writeFileSync(path.join(DIST, 'sw.js'), swContent);
 console.log(`  ✓ sw.js (按文件内容生成缓存名)`);
-
-// ============================================================
-// 4. 更新 index.html：替换为打包后的脚本引用
-// ============================================================
-console.log('Updating index.html...');
-
-let html = fs.readFileSync(path.join(DIST, 'index.html'), 'utf-8');
-
-// 移除所有本地 JS 脚本标签（保留 CDN supabase SDK + marked）
-html = html.replace(/<script src="js\/[^"]*" defer><\/script>\s*/g, '');
-html = html.replace(/<script type="module" src="js\/[^"]*"><\/script>\s*/g, '');
-
-// 构建新的脚本加载顺序
-const cdnScript = '<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" defer></script>';
-const iifeScripts = IIFE_FILES
-  .filter(f => f !== 'marked.min.js') // marked 单独处理
-  .map(f => `<script src="js/${f}" defer></script>`)
-  .join('\n');
-const markedScript = '<script src="js/marked.min.js" defer></script>';
-const esmBundle = '<script type="module" src="js/bundle.min.js"></script>';
-
-const replacement = [cdnScript, iifeScripts, markedScript, esmBundle].join('\n');
-
-// 替换整个脚本区块：从 CDN supabase 到 </body> 之前
-html = html.replace(
-  /<script src="https:\/\/cdn\.jsdelivr\.net\/npm\/@supabase\/supabase-js@2\/dist\/umd\/supabase\.js" defer><\/script>[\s\S]*?<\/body>/,
-  replacement + '\n</body>'
-);
-
-fs.writeFileSync(path.join(DIST, 'index.html'), html);
-console.log('  ✓ index.html（已替换打包引用）');
 
 // ============================================================
 // 完成

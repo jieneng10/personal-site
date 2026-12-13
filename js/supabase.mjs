@@ -19,7 +19,9 @@
  *   如果顺序反了，所有 export 都是 undefined
  */
 
-export const sb            = window.sb;            // Supabase 客户端
+// 这里使用实时绑定，SDK 下载缓慢时已加载的模块仍能切换到在线模式。
+export let sb = window.sb;
+if (!sb) window.addEventListener('site:connected', () => { sb = window.sb; }, { once: true });
 export const sbStoragePath = window.sbStoragePath; // 生成存储路径
 export const sbUpload      = window.sbUpload;      // 上传文件
 export const sbPublicUrl   = window.sbPublicUrl;   // 公开 URL

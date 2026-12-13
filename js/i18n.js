@@ -20,6 +20,24 @@
 
 /** @type {Record<string, string> | null} */
 let _translations = null;
+// 慢网直达某一栏目时，先用本地提示，避免把翻译键名显示给访客。
+const initialText = {
+  'comments.offline': '离线模式不可用，请连接网络后重试',
+  'comments.retry': '重新加载留言',
+  'comments.loading': '正在加载留言…',
+  'comments.loadFailed': '留言加载失败，请稍后重试',
+  'comments.empty': '还没有评论，来说两句吧',
+  'cloud.emptyLogin': '请登录后使用云端文件',
+  'cloud.emptyNoFiles': '还没有文件，上传一些吧',
+  'cloud.loadFailed': '文件加载失败，请检查网络',
+  'auth.fillEmailPassword': '请填写邮箱和密码',
+  'auth.serviceDown': '登录服务暂时不可用，请稍后重试',
+  'auth.loginFailed': '邮箱或密码错误',
+  'auth.loginLoading': '正在登录…',
+  'bpm.loading': '加载中…',
+  'bpm.buffering': '缓冲中…',
+};
+let initializing = false;
 
 /**
  * 加载语言包
@@ -73,8 +91,7 @@ export async function t(key, params) {
  * @returns {string}
  */
 export function tSync(key, params) {
-  const dict = _translations || {};
-  let value = dict[key] !== undefined ? dict[key] : key;
+  let value = _translations?.[key] ?? (initializing ? initialText[key] : null) ?? key;
 
   if (params) {
     for (const [k, v] of Object.entries(params)) {
@@ -90,6 +107,7 @@ export function tSync(key, params) {
  * @returns {Promise<void>}
  */
 export async function initI18n() {
+  initializing = true;
   await _load();
 }
 

@@ -51,13 +51,24 @@ var panelOpen = true;
 
 /** 新闻侧栏面板是否处于打开状态 */
 var newsPanelOpen = false;
+var pendingArticleHash = '';
+
+function replaceSectionHash(hash) {
+  if (window.location.hash === hash) return;
+  var history = window.history;
+  history.replaceState(history.state, '', window.location.pathname + window.location.search + hash);
+}
 
 // ============================================================================
 // section → 面板标题映射表
 // ============================================================================
 // 封装 tSync 调用（i18n 未加载时 fallback 到 key）
 function _t(key) {
-  return (window.I18n && window.I18n.tSync(key)) || key;
+  var value = window.I18n?.tSync(key);
+  if (value && value !== key) return value;
+  var name = key.slice(4);
+  return document.querySelector('.side-nav-item[data-section="' + name + '"]')?.getAttribute('aria-label') ||
+    (name === 'auth' ? '登录' : name);
 }
 
 // sectionTitles 存的是 i18n key，用 tSync 在切换面板时实时翻译
@@ -181,30 +192,13 @@ function syncMoreSectionIndicator() {
  *   - 其他模块通过 window.switchSection 调用
  */
 function switchSection(name, silent) {
-  // 如果 name 不在 sectionTitles 中，直接忽略（防御未知 section）
-  if (!sectionTitles[name]) return;
+  if (!VALID_SECTIONS.includes(name)) return;
   if (name === 'admin' && window._isAdmin !== true) return;
+  pendingArticleHash = '';
 
-  // ---- 新闻面板特殊处理 ----
+  // 所有入口共用 onNewsPanelOpened，同步高亮、滚动位置和 #news。
   if (name === 'news') {
-    // 如果内容面板打开，先保存当前面板的滚动位置
-    if (panelOpen) {
-      _panelScrollPositions[currentSection] = document.getElementById('panelBody').scrollTop || 0;
-    }
-    // 关闭普通内容面板（news 使用独立的新闻侧栏）
-    if (panelOpen) closePanel();
-    // 打开新闻面板（由 anime-news.js 实现）
-    if (typeof window.openNewsPanel === 'function') {
-      window.openNewsPanel();
-    }
-    // 高亮侧边栏中的「资讯」tab
-    setActiveNav('news');
-    currentSection = 'news';
-    // 同步 URL hash（silent 模式下跳过，避免在恢复时产生多余的浏览器历史）
-    var hash = '#news';
-    if (window.location.hash !== hash && !silent) {
-      try { history.replaceState(null, '', hash); } catch (e) {}
-    }
+    if (!newsPanelOpen) window.openNewsPanel?.();
     return;
   }
 
@@ -235,6 +229,7 @@ function switchSection(name, silent) {
 
   // 打开面板
   openPanel();
+  window.EventBus?.emit('section:open', name);
 
   // 恢复该 section 之前保存的滚动位置
   var savedScroll = _panelScrollPositions[name];
@@ -242,12 +237,7 @@ function switchSection(name, silent) {
   panelBody.scrollTop = savedScroll || 0;
 
   // 同步 URL hash（silent 模式下跳过）
-  var hash = '#' + name;
-  if (window.location.hash !== hash && !silent) {
-    try {
-      history.replaceState(null, '', hash);
-    } catch (e) { /* ignore */ }
-  }
+  if (!silent) replaceSectionHash('#' + name);
 }
 
 // ============================================================================
@@ -272,7 +262,9 @@ function switchSection(name, silent) {
  */
 function openPanel() {
   panelOpen = true;
-  document.getElementById('contentPanel').classList.add('open');
+  var panel = document.getElementById('contentPanel');
+  panel.inert = false;
+  panel.classList.add('open');
   syncMoreSectionIndicator();
 }
 
@@ -302,22 +294,28 @@ function openPanel() {
  *   - onNewsPanelOpened（打开新闻面板时关闭内容面板）
  *   - 滑动手势回调
  */
-function closePanel() {
+function closePanel(keepHash = false) {
   panelOpen = false;
+  pendingArticleHash = '';
   // 保存当前面板滚动位置
   if (currentSection && currentSection !== 'news') {
     _panelScrollPositions[currentSection] = document.getElementById('panelBody').scrollTop || 0;
   }
-  document.getElementById('contentPanel').classList.remove('open');
+  var panel = document.getElementById('contentPanel');
+  if (!keepHash && panel.contains(document.activeElement)) {
+    var entry = document.querySelector('.side-nav-item.active');
+    if (!entry?.getClientRects().length) entry = document.getElementById('btnMore');
+    entry?.focus();
+  }
+  panel.inert = true;
+  panel.classList.remove('open');
 
   // 清除所有导航项的高亮
   setActiveNav(null);
   syncMoreSectionIndicator();
 
   // 清除 URL hash（面板关闭后 URL 应回归干净状态）
-  if (window.location.hash) {
-    try { history.replaceState(null, '', window.location.pathname); } catch (e) { /* ignore */ }
-  }
+  if (!keepHash) replaceSectionHash('');
 }
 
 // ============================================================================
@@ -333,11 +331,7 @@ function closePanel() {
  *   2. #news           → 打开新闻面板
  *   3. #<section>      → 切换到对应 section（需在白名单 VALID_SECTIONS 中）
  *
- * 【为什么需要 300ms 延迟打开文章】
- *   switchSection 触发的面板展开动画需要时间完成。
- *   如果在面板还没完全打开时就调用 openArticleById，
- *   文章内容可能会在尺寸不正确的面板中渲染，导致布局错乱。
- *   300ms 是一个经验值，足够 CSS transition 完成。
+ *   文章详情独立于面板动画。若数据尚未返回，只在目标链接仍匹配时重试。
  *
  * 【输入】无（从 window.location.hash 读取）
  * 【输出】无
@@ -354,33 +348,21 @@ function restoreFromHash() {
   var hash = window.location.hash;
   if (!hash) return;
 
-  // 文章锚点: #article/<id>  →  切换到文章面板并打开指定文章
   var articleMatch = hash.match(/^#article\/(\d+)$/);
   if (articleMatch) {
     var articleId = parseInt(articleMatch[1], 10);
-    switchSection('articles', true);  // silent=true，不产生额外历史
-    // 延迟 300ms 等面板展开动画完成后再打开文章
-    setTimeout(function() {
-      if (typeof window.openArticleById === 'function') {
-        window.openArticleById(articleId);
-      }
-    }, 300);
-    return;
-  }
-
-  // 资讯面板
-  if (hash === '#news') {
-    if (typeof window.openNewsPanel === 'function') {
-      window.openNewsPanel();
+    if (!panelOpen || currentSection !== 'articles') switchSection('articles', true);
+    var title = document.querySelector('#sec-articles .active [data-article-id="' + articleId + '"] [role="button"]');
+    if (!window.openArticleById?.(articleId, title || document.getElementById('panelTitle'))) {
+      window.closeArticleModal?.();
+      pendingArticleHash = hash;
     }
-    setActiveNav('news');
-    currentSection = 'news';
     return;
   }
 
   // 普通 section: #home, #articles, #cloud 等
   var section = hash.slice(1);  // 去掉开头的 #
-  if (VALID_SECTIONS.indexOf(section) !== -1) {
+  if (!panelOpen || section !== currentSection) {
     switchSection(section, true);  // silent=true，恢复时不写入额外历史
   }
 }
@@ -498,86 +480,52 @@ function closeMoreMenu(restoreFocus) {
  *   touchend：passive: true（不需要阻止默认行为）
  */
 function bindPanelSwipe(el, onClose) {
-  var _touchStartY = 0;       // 触摸起始 Y 坐标
-  var _touchStartTime = 0;    // 触摸起始时间戳（ms），用于计算滑动速度
-  var _touchActive = false;   // 当前手势是否激活
-  var _translateY = 0;        // 当前累计位移
-  var CLOSE_THRESHOLD = 80;   // 位移阈值（px）：超过此值触发关闭
-  var VELOCITY_THRESHOLD = 0.5; // 速度阈值（px/ms）：超过此值触发关闭
+  var start = null;
+  var distance = 0;
 
-  /**
-   * isAtTop — 检查面板内容区是否滚动到顶部
-   *
-   * 【为什么需要这个检查】
-   *   如果内容区还有滚动空间（用户没有滚到顶），下滑手势应该留给内容区滚动，
-   *   而不是触发面板关闭。只有在内容区已经到顶时，下滑才应该关闭面板。
-   */
+  function resetSwipe() {
+    start = null;
+    distance = 0;
+    el.style.transition = '';
+    el.style.transform = '';
+  }
+
   function isAtTop() {
     var body = el.querySelector('.panel-body, .news-body');
-    if (!body) return true;
-    return body.scrollTop <= 0;
+    return !body || body.scrollTop <= 0;
   }
 
   el.addEventListener('touchstart', function(e) {
-    // 仅允许在面板 handle 区域或内容区滚动到顶部时激活手势
-    var isHandle = !!e.target.closest('.panel-header, .news-header');
-    if (!isHandle && !isAtTop()) {
-      _touchActive = false;
-      return;
-    }
-    _touchStartY = e.touches[0].clientY;
-    _touchStartTime = Date.now();
-    _touchActive = true;
-    _translateY = 0;
-    el.style.transition = 'none';  // 手势跟踪期间禁用 CSS transition，实现跟手效果
+    if (start) resetSwipe();
+    if (window.innerWidth > 540 || e.touches.length !== 1) return;
+    if (e.target.closest('input, textarea, select, button, a, [role="button"], [contenteditable]')) return;
+    var handle = !!e.target.closest('.panel-header, .news-header');
+    if (!handle && !isAtTop()) return;
+    start = { y: e.touches[0].clientY, x: e.touches[0].clientX, time: Date.now(), handle };
   }, { passive: true });
 
   el.addEventListener('touchmove', function(e) {
-    if (!_touchActive) return;
-    var dy = e.touches[0].clientY - _touchStartY;
-    // 只响应下滑（dy > 0），上滑不干预
-    if (dy <= 0) {
-      _translateY = 0;
-      el.style.transform = '';
-      return;
-    }
-    // 如果内容区还有滚动空间且当前触摸点不在 handle 上，取消手势
-    if (!isAtTop() && !e.target.closest('.panel-header, .news-header')) {
-      _touchActive = false;
-      _translateY = 0;
-      el.style.transform = '';
-      return;
-    }
-    _translateY = dy;
-    el.style.transform = 'translateY(' + dy + 'px)';
-    // 下滑超过 10px 时阻止页面默认滚动行为（面板手势优先）
-    if (dy > 10) e.preventDefault();
-  }, { passive: false });  // passive: false 是 e.preventDefault() 的必要条件
+    if (!start) return;
+    if (e.touches.length !== 1 || (!start.handle && !isAtTop())) return resetSwipe();
+    var dy = e.touches[0].clientY - start.y;
+    var dx = e.touches[0].clientX - start.x;
+    if (dy < 0 || Math.abs(dx) > Math.max(10, dy)) return resetSwipe();
+    distance = dy;
+    if (distance <= 10 && !el.style.transform) return;
+    if (e.cancelable) e.preventDefault();
+    el.style.transition = 'none';
+    el.style.transform = 'translateY(' + distance + 'px)';
+  }, { passive: false });
 
+  el.addEventListener('touchcancel', resetSwipe, { passive: true });
   el.addEventListener('touchend', function() {
-    if (!_touchActive) return;
-    _touchActive = false;
-    // 恢复 CSS transition，产生平滑的弹回或消失动画
-    el.style.transition = 'transform 0.25s cubic-bezier(0.32, 0.72, 0, 1)';
-    var velocity = _translateY / Math.max(1, Date.now() - _touchStartTime);
-    if (_translateY > CLOSE_THRESHOLD || velocity > VELOCITY_THRESHOLD) {
-      // 触发关闭：面板向下滑出屏幕
-      el.style.transform = 'translateY(105%)';
-      setTimeout(function() {
-        // 动画完成后清理 inline style，避免影响下一次打开
-        el.style.transition = '';
-        el.style.transform = '';
-        if (typeof onClose === 'function') onClose();
-      }, 260);  // 260ms 略长于 CSS transition 的 250ms，确保动画完成
-    } else {
-      // 弹回原位
-      el.style.transform = 'translateY(0)';
-      setTimeout(function() {
-        el.style.transition = '';
-        el.style.transform = '';
-      }, 260);
-    }
-    _translateY = 0;
+    if (!start) return;
+    // 快速轻触也可能产生个位数像素的位移，不应因此收起整个面板。
+    var velocity = distance / Math.max(1, Date.now() - start.time);
+    var close = distance > 80 || (distance >= 32 && velocity > 0.5);
+    resetSwipe();
+    // 由 CSS 处理动画，不延时关闭，避免误关用户刚切换到的新栏目。
+    if (close) onClose();
   }, { passive: true });
 }
 
@@ -638,7 +586,8 @@ function bindNavEvents() {
         if (typeof window.closeArticleModal === 'function') window.closeArticleModal();
       } else if (bgmModal && !bgmModal.classList.contains('hidden')) {
         e.preventDefault();
-        bgmModal.classList.add('hidden');
+        if (window.closeBGMModal) window.closeBGMModal();
+        else bgmModal.classList.add('hidden');
       } else if (moreMenuOpen) {
         e.preventDefault();
         closeMoreMenu(true);
@@ -660,13 +609,8 @@ function bindNavEvents() {
     // 资讯 tab 特殊处理：与 newsSidebar 交互而非 contentPanel
     if (section === 'news') {
       if (newsPanelOpen) {
-        // 已打开 → 关闭资讯面板，清除高亮和 hash，回到首页
+        // onNewsPanelClosed 统一清理导航和 hash。
         if (typeof window.closeNewsPanel === 'function') window.closeNewsPanel();
-        setActiveNav(null);
-        currentSection = 'home';
-        if (window.location.hash) {
-          try { history.replaceState(null, '', window.location.pathname); } catch (e) {}
-        }
       } else {
         switchSection('news');
       }
@@ -684,11 +628,16 @@ function bindNavEvents() {
   // Homepage reading paths use the same navigation as the sidebar.
   document.getElementById('sec-home').addEventListener('click', function(e) {
     var link = e.target.closest('[data-home-section]');
-    if (link) switchSection(link.dataset.homeSection);
+    if (!link) return;
+    switchSection(link.dataset.homeSection);
+    if (e.detail === 0) {
+      var destination = link.dataset.homeSection === 'news' ? 'newsSidebar' : 'panelTitle';
+      document.getElementById(destination)?.focus({ preventScroll: true });
+    }
   });
 
   // ---- 面板关闭按钮 ----
-  document.getElementById('panelClose').addEventListener('click', closePanel);
+  document.getElementById('panelClose').addEventListener('click', function() { closePanel(); });
 
   // ---- 更多菜单 ----
   var btnMore = document.getElementById('btnMore');
@@ -719,8 +668,11 @@ function bindNavEvents() {
       switch (action) {
         case 'bgm':
           // 打开 BGM 播放器弹窗
-          document.getElementById('bgmModal').classList.remove('hidden');
-          if (typeof window.renderBGMPlaylist === 'function') window.renderBGMPlaylist();
+          if (window.openBGMModal) window.openBGMModal(btnMore);
+          else {
+            document.getElementById('bgmModal').classList.remove('hidden');
+            window.renderBGMPlaylist?.();
+          }
           break;
         case 'fullscreen':
           // 全屏切换：兼容标准 Fullscreen API
@@ -756,7 +708,8 @@ function bindNavEvents() {
     // 白名单：点击这些区域内部时不关闭面板
     if (e.target.closest('.sidebar') || e.target.closest('.content-panel')) return;
     if (e.target.closest('.wallpaper-picker') || e.target.closest('.bgm-player')) return;
-    if (e.target.closest('.modal-overlay:not(.hidden)')) return;
+    // 关闭按钮先隐藏弹窗，冒泡至此时不能再依赖其可见性。
+    if (e.target.closest('.modal-overlay')) return;
     if (e.target.closest('.more-menu')) return;
 
     closePanel();
@@ -764,7 +717,8 @@ function bindNavEvents() {
 
   // ---- 浏览器前进/后退 ----
   window.addEventListener('hashchange', function() {
-    if (!window.location.hash) return;
+    if (!/^#article\/\d+$/.test(window.location.hash)) window.closeArticleModal?.();
+    if (!window.location.hash) return switchSection('home', true);
     restoreFromHash();
   });
 
@@ -809,11 +763,12 @@ function onNewsPanelOpened() {
   newsPanelOpen = true;
   // 如果内容面板打开，关闭（互斥）
   if (panelOpen) {
-    closePanel();
+    closePanel(true);
   }
   // closePanel 会清除所有高亮，需要重新高亮 news tab
   setActiveNav('news');
   currentSection = 'news';
+  replaceSectionHash('#news');
 }
 
 /**
@@ -832,6 +787,7 @@ function onNewsPanelOpened() {
  */
 function onNewsPanelClosed() {
   newsPanelOpen = false;
+  if (window.location.hash === '#news') replaceSectionHash('');
   // 清除 news tab 高亮
   setActiveNav(null);
   currentSection = 'home';
@@ -842,6 +798,10 @@ function onNewsPanelClosed() {
 if (typeof window.EventBus !== 'undefined') {
   window.EventBus.on('news:panelOpened', onNewsPanelOpened);
   window.EventBus.on('news:panelClosed', onNewsPanelClosed);
+  window.EventBus.on('articles:loaded', function() {
+    if (pendingArticleHash && pendingArticleHash === window.location.hash) restoreFromHash();
+    pendingArticleHash = '';
+  });
 }
 
 // ============================================================================
