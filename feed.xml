@@ -8,48 +8,54 @@
   <atom:link href="https://jieneng10.github.io/personal-site/feed.xml" rel="self" type="application/rss+xml"/>
 
   <item>
-    <title>Galgame 推荐：2025 年度十大佳作</title>
+    <title>今晚读哪部？五种口味的视觉小说</title>
     <link>https://jieneng10.github.io/personal-site/#article/1</link>
-    <description>年度 Galgame 评测榜单，涵盖剧情、音乐、美术三维度评分，含冷门佳作推荐。</description>
+    <description>想坐船去姬之岛，还是到凌晨两点的东京赴一场怪谈？从《GINKA》到《樱之刻》，只聊开场和选作理由，附中文版与体验版信息。</description>
     <pubDate>Sun, 10 May 2026 00:00:00 +0800</pubDate>
     <category>Galgame</category>
-    <category>评测</category>
-  </item>
-
-  <item>
-    <title>Key 社作品回顾：从 Kanon 到終わりの惑星</title>
-    <link>https://jieneng10.github.io/personal-site/#article/2</link>
-    <description>重温 Key 社经典作品，探讨麻枝准剧本的催泪哲学与音乐创作。</description>
-    <pubDate>Tue, 22 Apr 2026 00:00:00 +0800</pubDate>
-    <category>Key社</category>
-    <category>回顾</category>
-  </item>
-
-  <item>
-    <title>视觉小说中的叙事结构分析</title>
-    <link>https://jieneng10.github.io/personal-site/#article/3</link>
-    <description>从 Fate 到 Steins;Gate，解析多线叙事、视角切换与埋坑技巧。</description>
-    <pubDate>Sun, 15 Mar 2026 00:00:00 +0800</pubDate>
     <category>视觉小说</category>
-    <category>叙事</category>
+    <category>推荐</category>
   </item>
 
   <item>
-    <title>动漫 OST 歌单：那些年循环播放的神曲</title>
-    <link>https://jieneng10.github.io/personal-site/#article/4</link>
-    <description>精选 50 首动漫 OST，涵盖梶浦由记、泽野弘之、麻枝准等作曲家代表作。</description>
-    <pubDate>Sat, 28 Feb 2026 00:00:00 +0800</pubDate>
-    <category>OST</category>
+    <title>麻枝准的创作路，从《Kanon》之前说起</title>
+    <link>https://jieneng10.github.io/personal-site/#article/2</link>
+    <description>从 Tactics 时期的《ONE》到《炽焰天穹》，顺着剧本、原案和音乐三种署名，重读麻枝准写过的人和歌。</description>
+    <pubDate>Wed, 22 Apr 2026 00:00:00 +0800</pubDate>
+    <category>Key社</category>
+    <category>麻枝准</category>
     <category>音乐</category>
   </item>
 
   <item>
-    <title>我的 Galgame 入坑回忆录</title>
+    <title>同一个开场，为什么值得读第二遍？</title>
+    <link>https://jieneng10.github.io/personal-site/#article/3</link>
+    <description>《命运石之门》的手机、《Fate/stay night》的三条路线，以及《星之梦》那台坏掉的投影仪，怎样改变我们重读故事的方式？</description>
+    <pubDate>Sun, 15 Mar 2026 00:00:00 +0800</pubDate>
+    <category>视觉小说</category>
+    <category>叙事</category>
+    <category>重读</category>
+  </item>
+
+  <item>
+    <title>从《鳥の詩》到站内歌单，八首原声导听</title>
+    <link>https://jieneng10.github.io/personal-site/#article/4</link>
+    <description>把《鳥の詩》接到《夏影》，再听《一番の宝物》的三种录音。沿着曲目表，听听麻枝准写的词与曲，最后回到站内歌单，听 riya 的《one of a kind》。</description>
+    <pubDate>Sat, 28 Feb 2026 00:00:00 +0800</pubDate>
+    <category>OST</category>
+    <category>音乐</category>
+    <category>麻枝准</category>
+    <category>泽野弘之</category>
+  </item>
+
+  <item>
+    <title>第一次读视觉小说，先给自己留一个晚上</title>
     <link>https://jieneng10.github.io/personal-site/#article/5</link>
-    <description>从小白到推完 100 部——那些陪伴我度过深夜的视觉小说们。</description>
+    <description>从四个开场里挑一部，调好文字、语音和存档。附 PC 简中版本入口，聊聊读到第一个结局后怎么继续。</description>
     <pubDate>Sat, 10 Jan 2026 00:00:00 +0800</pubDate>
     <category>Galgame</category>
-    <category>随笔</category>
+    <category>视觉小说</category>
+    <category>入门</category>
   </item>
 </channel>
 </rss>

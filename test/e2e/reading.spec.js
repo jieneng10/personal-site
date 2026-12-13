@@ -104,6 +104,18 @@ test('分享链接可直接阅读，资讯和文章互不等待', async ({ page 
   await expect(page).toHaveURL(/#news$/);
 });
 
+test('修订文章保留首发日期，查阅资料时保留阅读页', async ({ page }) => {
+  await page.route('**/data/articles.json', route => route.fulfill({ json: [{
+    ...articles[0], revised: '2026-12-13', content: '[资料页](https://example.org/book/1)',
+  }] }));
+  await page.goto('/index.html#article/1');
+  await expect(page.locator('#articleModalMeta')).toContainText('2026-07-01 · 修订于 2026-12-13');
+  const link = page.locator('#articleModalContent a');
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(link).toHaveAttribute('href', 'https://example.org/book/1');
+});
+
 test('分享文章返回较慢时，切换到其他栏目不会被迟到的详情拉回', async ({ page }) => {
   const gate = Promise.withResolvers();
   await page.route('**/data/articles.json', async route => {

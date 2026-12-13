@@ -751,6 +751,7 @@ function openArticleDetail(id, trigger) {
   document.getElementById('articleModalTitle').textContent = a.title;
   document.getElementById('articleModalMeta').textContent = [
     (a.created_at || a.date || '').slice(0, 10),
+    a.revised && '修订于 ' + a.revised,
     a.recommended && '推荐', a.spoiler && '含剧透'
   ].filter(Boolean).join(' · ');
 
@@ -791,7 +792,15 @@ function openArticleDetail(id, trigger) {
   }
 
   var content = a.content || a.excerpt || '';
-  document.getElementById('articleModalContent').innerHTML = window.renderMarkdown(content);
+  var body = document.getElementById('articleModalContent');
+  body.innerHTML = window.renderMarkdown(content);
+  // 在新标签查阅站外资料，原文的阅读位置和音乐播放不受影响。
+  for (const link of body.querySelectorAll('a[href]')) {
+    if (safeReadingUrl(link.getAttribute('href')) && link.origin !== location.origin) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
+  }
 
   setReadingLink(a.url, '访问原文');
   updateMetaForArticle(a);

@@ -49,7 +49,7 @@ import { tSync } from './i18n.js';
 var DEFAULT_BGMS = [
   { name: 'Arte Refact - DESIR', path: 'static/bgm/desir.mp3' },
   { name: '雪 - May day+', path: 'static/bgm/snow.mp3' },
-  { name: 'riya - one of a kind', path: 'static/bgm/riya_one.mp3' },
+  { name: 'riya - one of a kind (Acoustic Version)', path: 'static/bgm/riya_one.mp3' },
 ];
 
 // =========================================================================
@@ -63,7 +63,10 @@ var defaultTracks = DEFAULT_BGMS.map(function(b, i) {
 var currentTrackIdx = Number(localStorage.getItem('bgmTrackIdx'));
 if (!Number.isSafeInteger(currentTrackIdx) || currentTrackIdx < 0) currentTrackIdx = 0;
 var selectedTrack = defaultTracks[currentTrackIdx];
+// 云端曲目数量会变，不能仅靠上次的列表下标恢复本地歌曲。
+var savedTrackId = localStorage.getItem('bgmTrackId');
 var playlistTracks = defaultTracks;
+var playlistReady = false;
 var playGeneration = 0;
 var localTrackUrls = new Map();
 
@@ -98,7 +101,7 @@ bgmAudio.crossOrigin = 'anonymous';
  *   1. DEFAULT_BGMS 直接映射为 TrackItem[]
  *   2. 如果 sb 存在，查询 Supabase user_files 表（category='bgm', published=true）
  *      → 用 sbPublicUrl() 构造公开访问 URL
- *   3. 如果 Supabase 不可用或查询失败，从 IndexedDB PersonalSiteDB.tracks 读取本地文件
+ *   3. 并发从 IndexedDB PersonalSiteDB.tracks 读取本地文件
  *      → 用 URL.createObjectURL(blob) 构造临时 URL
  *   4. 三者在内存中拼接，不做持久化去重
  *
@@ -116,10 +119,11 @@ bgmAudio.crossOrigin = 'anonymous';
  *   云端和本地数据不做去重——因为三条数据源的来源不同，不应互相覆盖。
  */
 async function _fetchAllTracks() {
+  var [cloudTracks, localTracks] = await Promise.all([_fetchCloudTracks(), localTrackCache.get()]);
+  return defaultTracks.concat(cloudTracks, localTracks);
+}
 
-  var cloudTracks = [];
-  var localTracks = [];
-
+async function _fetchCloudTracks() {
   // Supabase cloud (RLS auto-filters)
   if (sb) {
     try {
@@ -130,19 +134,17 @@ async function _fetchAllTracks() {
         .order('created_at');
       if (query.abortSignal && window.AbortSignal?.timeout) query = query.abortSignal(window.AbortSignal.timeout(5000));
       var result = await query;
-      cloudTracks = (result.data || []).map(function(t) {
+      return (result.data || []).map(function(t) {
         return { id: t.id, name: t.name, url: sbPublicUrl('bgm', t.storage_path) };
       });
     } catch (e) { /* cloud unavailable — skip */ }
   }
 
-  // IndexedDB local (unmigrated)
-  try {
-    localTracks = await _readLocalTracks();
-  } catch (e) { /* local read failed — skip */ }
-
-  return defaultTracks.concat(cloudTracks, localTracks);
+  return [];
 }
+
+// 上次选中本地歌曲时可直接读取，无需等待远程查询。
+var localTrackCache = createCache(() => _readLocalTracks().catch(() => []), 30000);
 
 /**
  * _trackCache —— 曲目列表缓存。
@@ -199,6 +201,8 @@ async function getAllTracks() {
  *   （如 admin.js 管理员操作后需要刷新前端曲目列表）。
  */
 function invalidateTrackCache() {
+  playlistReady = false;
+  localTrackCache.invalidate();
   if (_trackCache) _trackCache.invalidate();
 }
 
@@ -367,6 +371,8 @@ function updateTrackName() {
 function selectTrack(track, index) {
   selectedTrack = track;
   currentTrackIdx = index;
+  savedTrackId = String(track.id);
+  safeSetItem('bgmTrackId', savedTrackId);
   safeSetItem('bgmTrackIdx', index);
   updateTrackName();
   document.querySelectorAll('#bgmPlaylist [data-track-index]').forEach(function(item) {
@@ -376,15 +382,23 @@ function selectTrack(track, index) {
 
 // 仅播放按钮、上一首/下一首、选择曲目、自然播完时可进入这里。
 // 默认曲目和已经展示的列表在本次用户手势内同步调用 play()，不等待网络。
-async function playCurrentTrack() {
+async function playCurrentTrack(explicitIndex = false) {
   var generation = ++playGeneration;
   var tracks = playlistTracks;
   var index = currentTrackIdx;
-  if (!tracks[index]) {
+  // 本地列表可能先于云端到达。未主动点选前，下标相同也不能代替上次的歌曲。
+  var restore = !explicitIndex && !selectedTrack;
+  if (!tracks[index] || restore) {
     document.getElementById('bgmTrackName').textContent = '加载中…';
-    tracks = await getAllTracks();
+    var restoreId = restore && savedTrackId;
+    tracks = restoreId && restoreId.startsWith('local_')
+      ? defaultTracks.concat(await localTrackCache.get())
+      : await getAllTracks();
     if (generation !== playGeneration) return;
-    playlistTracks = tracks;
+    // 若本地读取期间完整列表已到达，优先沿用完整顺序。
+    if (playlistReady) tracks = playlistTracks;
+    else playlistTracks = tracks;
+    if (restoreId) index = tracks.findIndex(t => String(t.id) === restoreId);
     if (!tracks[index]) {
       index = 0;
       showToast('上次的曲目暂不可用，已切换至第一首', 'warn');
@@ -408,16 +422,11 @@ async function playCurrentTrack() {
   if (generation === playGeneration) syncPlayback();
 }
 
-async function stepTrack(delta) {
-  var generation = ++playGeneration;
-  // 内置曲目之间直接切换。跨越内置列表边界时才需要获取完整曲库。
-  if (!playlistTracks[currentTrackIdx + delta]) {
-    var tracks = await getAllTracks();
-    if (generation !== playGeneration) return;
-    playlistTracks = tracks;
-  }
+function stepTrack(delta) {
+  // 按当前可用的歌单即时循环，保留浏览器的播放手势。迟到的曲目只补入列表。
   var count = playlistTracks.length;
-  return bgmPlayIdx((currentTrackIdx + delta + count) % count);
+  var index = playlistTracks[currentTrackIdx] ? currentTrackIdx : 0;
+  return bgmPlayIdx((index + delta + count) % count);
 }
 
 function playNextTrack() { return stepTrack(1); }
@@ -425,7 +434,7 @@ function playPrevTrack() { return stepTrack(-1); }
 
 function bgmPlayIdx(i) {
   currentTrackIdx = i;
-  return playCurrentTrack();
+  return playCurrentTrack(true);
 }
 
 // =========================================================================
@@ -611,28 +620,52 @@ async function _saveToLocalDB(audioFiles) {
 function drawPlaylist(tracks) {
   var list = document.getElementById('bgmPlaylist');
   var focused = list.contains(document.activeElement) ? document.activeElement : null;
-  var focusIdx = focused?.closest('[data-track-index]')?.dataset.trackIndex;
+  var focusedRow = focused?.closest('[data-track-index]');
   list.innerHTML = tracks.map(function(t, i) {
     var delBtn = !t.isDefault ? '<button type="button" class="track-del" aria-label="删除 ' + escHtml(t.name) +
       '" data-delete-id="' + escHtml(String(t.id)) + '">✕</button>' : '';
-    return '<li class="' + (i === currentTrackIdx ? 'current' : '') + '" data-track-index="' + i + '">' +
+    return '<li class="' + (t.id === selectedTrack?.id ? 'current' : '') + '" data-track-index="' + i +
+      '" data-track-id="' + escHtml(String(t.id)) + '">' +
       '<span class="track-index">' + String(i + 1).padStart(2, '0') + '</span>' +
       '<button type="button" class="track-name">' + escHtml(t.name) + '</button>' + delBtn + '</li>';
   }).join('');
-  if (focusIdx != null) {
-    list.children[Math.min(Number(focusIdx), tracks.length - 1)]?.querySelector('.track-name')?.focus({ preventScroll: true });
+  if (focusedRow) {
+    // 云端曲目插到本地曲目前方时，键盘焦点仍跟随原曲。
+    var position = tracks.findIndex(t => String(t.id) === focusedRow.dataset.trackId);
+    var index = position >= 0 ? position : Math.min(Number(focusedRow.dataset.trackIndex), tracks.length - 1);
+    var button = position >= 0 && focused.matches('.track-del') ? '.track-del' : '.track-name';
+    list.children[index]?.querySelector(button)?.focus({ preventScroll: true });
   }
 }
 
-async function renderBGMPlaylist() {
-  var list = document.getElementById('bgmPlaylist');
-  if (!list.children.length) drawPlaylist(playlistTracks);
-  var tracks = await getAllTracks();
-  var index = selectedTrack ? tracks.findIndex(function(t) { return t.id === selectedTrack.id; }) : currentTrackIdx;
+function applyPlaylist(tracks, complete) {
+  var index = savedTrackId ? tracks.findIndex(t => String(t.id) === savedTrackId) : currentTrackIdx;
   playlistTracks = tracks;
-  if (tracks[index]) selectTrack(tracks[index], index);
-  else if (!selectedTrack) selectTrack(tracks[0], 0);
-  drawPlaylist(tracks);
+  // 旧版本只保存下标，须等所有曲目到达再恢复。
+  if (tracks[index] && (complete || savedTrackId)) selectTrack(tracks[index], index);
+}
+
+async function preparePlaylist(display) {
+  var pending = getAllTracks();
+  if (playlistTracks === defaultTracks) {
+    var local = await localTrackCache.get();
+    if (local.length && playlistTracks === defaultTracks && !playlistReady) {
+      applyPlaylist(defaultTracks.concat(local), false);
+      if (!document.getElementById('bgmModal').classList.contains('hidden')) drawPlaylist(playlistTracks);
+    }
+  }
+  var tracks = await pending;
+  applyPlaylist(tracks, true);
+  playlistReady = true;
+  if (display) {
+    if (!selectedTrack) selectTrack(tracks[0], 0);
+    drawPlaylist(tracks);
+  }
+}
+
+function renderBGMPlaylist() {
+  drawPlaylist(playlistTracks);
+  return preparePlaylist(true);
 }
 
 var modalTrigger;
@@ -781,6 +814,11 @@ function bindBGMEvents() {
   bgmAudio.addEventListener('loadstart', function() { name.textContent = tSync('bpm.loading'); });
   bgmAudio.addEventListener('waiting', function() { name.textContent = tSync('bpm.buffering'); });
   bgmAudio.addEventListener('playing', updateTrackName);
+  bgmAudio.addEventListener('playing', function() {
+    // 首次出声后再准备列表，避免同首页和音频抢带宽。省流模式下由用户打开歌单。
+    if (playlistReady || navigator.connection?.saveData) return;
+    preparePlaylist(false);
+  });
   bgmAudio.addEventListener('canplay', updateTrackName);
   bgmAudio.addEventListener('pause', updateTrackName);
   bgmAudio.addEventListener('error', function() { updateTrackName(); syncPlayback(); });
