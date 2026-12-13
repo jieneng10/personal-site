@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 const source = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
 const production = 'https://site.example/personal-site/';
 
-function createWorker(fetchImpl = vi.fn(), scope = production) {
+function createWorker(fetchImpl = vi.fn(), scope = production, userAgent = 'Chrome/130.0') {
   const handlers = {};
   const cache = {
     match: vi.fn().mockResolvedValue(undefined),
@@ -15,17 +15,20 @@ function createWorker(fetchImpl = vi.fn(), scope = production) {
   const caches = { open: vi.fn().mockResolvedValue(cache) };
   vm.runInNewContext(source, {
     self: {
+      navigator: { userAgent },
       registration: { scope },
       addEventListener: (name, handler) => { handlers[name] = handler; },
       skipWaiting: vi.fn(),
     },
-    caches, fetch: fetchImpl, Response, URL, console,
+    caches, fetch: fetchImpl, Headers, Request, Response, URL, console,
   });
-  async function dispatch(path, options) {
+  async function dispatch(path, options, destination = '') {
     const pending = [];
     let response;
+    const request = new Request(new URL(path, scope), options);
+    Object.defineProperty(request, 'destination', { value: destination });
     handlers.fetch({
-      request: new Request(new URL(path, scope), options),
+      request,
       respondWith: promise => { response = promise; },
       waitUntil: promise => pending.push(promise),
     });
@@ -36,6 +39,32 @@ function createWorker(fetchImpl = vi.fn(), scope = production) {
 }
 
 describe('service worker', () => {
+  it('limits Chromium audio to 128 KiB without storing partial responses', async () => {
+    const get = vi.fn().mockResolvedValue(new Response('part', {
+      status: 206, headers: { 'Content-Range': 'bytes 131072-262143/8680582' },
+    }));
+    const { dispatch, cache } = createWorker(get);
+    const result = await dispatch('static/bgm/desir.mp3', {
+      headers: { range: 'bytes=131072-', 'if-range': '"song"' },
+    }, 'audio');
+    const sent = get.mock.calls[0][0];
+    expect(sent.headers.get('range')).toBe('bytes=131072-262143');
+    expect(sent.headers.get('if-range')).toBe('"song"');
+    expect(result.status).toBe(206);
+    expect(result.headers.get('content-range')).toBe('bytes 131072-262143/8680582');
+    expect(cache.put).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['audio', 'bytes=0-1023'], ['audio', 'bytes=-100'], ['audio', 'bytes=0-10,20-30'],
+    ['audio', null], ['', 'bytes=0-'], ['audio', 'bytes=0-', 'Safari/605.1'],
+  ])('preserves other range requests (%s, %s, %s)', async (destination, range, browser) => {
+    const get = vi.fn().mockResolvedValue(new Response(null, { status: 206 }));
+    const { dispatch } = createWorker(get, production, browser);
+    await dispatch('static/bgm/snow.mp3', { headers: range ? { range } : {} }, destination);
+    expect(get.mock.calls[0][0].headers.get('range')).toBe(range);
+  });
+
   it.each(['https://site.example/', production])('pre-caches only the initial page under %s', async scope => {
     const { install, cache } = createWorker(vi.fn(), scope);
     let installation;

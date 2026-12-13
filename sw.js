@@ -61,6 +61,20 @@ publicUrls.add(self.registration.scope); // 构建清单只包含文件，离线
 var mediaPath = /\/static\/(?:bgm|wallpapers)\//;
 var lazyPath = /\/(?:admin|reset-password|404)\.html$|\/js\/(?:admin|cloud|comments)\.js$/;
 
+// Chromium 在部分网络下中断长音频响应后，下一首会长时间收不到数据。
+// 仅为内置音乐的开放式范围限定长度，后续位置及拖动仍由播放器请求。
+function audioRequest(request) {
+  if (request.destination !== 'audio' || !/\/static\/bgm\/[^/]+\.mp3$/.test(request.url) ||
+      !/\b(?:Chrome|HeadlessChrome|Chromium)\//.test(self.navigator?.userAgent || '')) return request;
+  var range = /^bytes=(\d+)-$/i.exec(request.headers.get('range'));
+  if (!range) return request;
+  var end = Number(range[1]) + 128 * 1024 - 1;
+  if (!Number.isSafeInteger(end)) return request;
+  var headers = new Headers(request.headers);
+  headers.set('range', 'bytes=' + range[1] + '-' + end);
+  return new Request(request, { headers: headers });
+}
+
 self.addEventListener('install', function(event) {
   event.waitUntil((async function() {
     var cache = await caches.open(CACHE_CORE);
@@ -90,7 +104,7 @@ self.addEventListener('fetch', function(event) {
   var media = mediaPath.test(request.url);
   var cache = caches.open(media ? CACHE_MEDIA : CACHE_CORE).catch(() => null);
   var cached = cache.then(store => store?.match(request)).catch(() => null);
-  var fresh = fetch(request).catch(() => null);
+  var fresh = fetch(audioRequest(request)).catch(() => null);
   // 后台写入由 waitUntil 保活，配额不足不影响本次请求。分段音频不能替换完整文件。
   event.waitUntil(fresh.then(response => {
     if (response?.status !== 200 || response.redirected ||

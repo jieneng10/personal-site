@@ -54,9 +54,9 @@ function createSiteServer() {
       const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
       if (match && stat.size) {
         if (match[1]) start = Number(match[1]);
-        if (match[2]) end = Number(match[2]);
+        if (match[1] && match[2]) end = Math.min(end, Number(match[2]));
         if (!match[1] && match[2]) start = Math.max(0, stat.size - Number(match[2]));
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || end >= stat.size) {
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= stat.size) {
           res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
           return res.end();
         }
