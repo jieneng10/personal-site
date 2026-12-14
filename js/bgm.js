@@ -69,10 +69,14 @@ var playlistTracks = defaultTracks;
 var playlistReady = false;
 var playGeneration = 0;
 var localTrackUrls = new Map();
-var musicQuality = localStorage.getItem('bgmQuality') === 'original' ? 'original' : 'stream';
+var musicQuality = localStorage.getItem('bgmQuality');
+if (!['original', 'stream', 'lite'].includes(musicQuality)) musicQuality = 'auto';
 var unavailableStreams = new Set();
+var preferLite = false;
+var bufferingTimer;
 
 var bgmAudio = new Audio();
+var supportsLite = !!bgmAudio.canPlayType('audio/mp4; codecs="mp4a.40.2"');
 var savedVolume = parseFloat(localStorage.getItem('bgmVolume'));
 bgmAudio.volume = savedVolume >= 0 && savedVolume <= 1 ? savedVolume : 0.4;
 bgmAudio.preload = 'none';
@@ -382,24 +386,53 @@ function selectTrack(track, index) {
   });
 }
 
+// 浏览器的网络类型未必反映本站速度。只参考有实际传输的内置壁纸，忽略缓存命中。
+function slowConnection() {
+  var connection = navigator.connection;
+  if (connection?.saveData || /2g|3g/.test(connection?.effectiveType)) return true;
+  var origin = new URL('static/wallpapers/', document.baseURI).href;
+  return performance.getEntriesByType('resource').some(function(entry) {
+    return entry.name.startsWith(origin) && entry.transferSize > 0 && entry.encodedBodySize > 0 &&
+      entry.duration > 3000 && entry.encodedBodySize / entry.duration < 48;
+  });
+}
+
 function trackSource(track) {
-  var path = track.url;
-  if (track.isDefault && musicQuality === 'stream' && !unavailableStreams.has(track.id)) {
-    path = path.replace('static/bgm/', 'static/bgm/stream/');
+  var source = new URL(track.url, document.baseURI).href;
+  if (!track.isDefault || musicQuality === 'original') return source;
+  var lite = source.replace('/static/bgm/', '/static/bgm/lite/').replace(/\.mp3$/, '.m4a');
+  var stream = source.replace('/static/bgm/', '/static/bgm/stream/');
+  if (supportsLite && (musicQuality === 'lite' || (musicQuality === 'auto' && preferLite)) &&
+      !unavailableStreams.has(lite)) return lite;
+  return unavailableStreams.has(stream) ? source : stream;
+}
+
+function updateAutoQuality() {
+  var option = document.querySelector('#bgmQuality option[value="auto"]');
+  if (!option) return;
+  if (musicQuality !== 'auto' || !selectedTrack?.isDefault || !bgmAudio.src) {
+    option.textContent = '自动';
+    return;
   }
-  return new URL(path, document.baseURI).href;
+  var rate = bgmAudio.src.includes('/bgm/lite/') ? 64 : bgmAudio.src.includes('/bgm/stream/') ? 128 : 320;
+  option.textContent = '自动 · ' + rate + ' kbps';
 }
 
 function loadTrack(src, position) {
+  clearTimeout(bufferingTimer);
   bgmAudio.src = src;
+  updateAutoQuality();
   bgmAudio.load();
   if (position > 0) bgmAudio.currentTime = position;
 }
 
 // 默认曲目切换音质时沿用播放位置，不影响上传的曲目。
 function changeQuality(value) {
+  clearTimeout(bufferingTimer);
   musicQuality = value;
   safeSetItem('bgmQuality', value);
+  if (value === 'auto') preferLite = slowConnection();
+  updateAutoQuality();
   if (!selectedTrack?.isDefault || !bgmAudio.src) return;
   var src = trackSource(selectedTrack);
   if (src === bgmAudio.src) return;
@@ -434,6 +467,10 @@ async function playCurrentTrack(explicitIndex = false) {
     }
   }
   var track = tracks[index];
+  // 同一首暂停后继续时，不因网速变化重置进度或丢掉已有缓存。
+  if (musicQuality === 'auto' && track.isDefault && (!bgmAudio.src || selectedTrack !== track)) {
+    preferLite = preferLite || slowConnection();
+  }
   selectTrack(track, index);
   var src = trackSource(track);
   if (bgmAudio.src !== src || bgmAudio.error) {
@@ -444,9 +481,10 @@ async function playCurrentTrack(explicitIndex = false) {
     await bgmAudio.play();
   } catch (error) {
     if (generation !== playGeneration || error.name === 'AbortError') return;
-    // 旧部署或损坏的流畅版无法起播时，只回退一次，保留用户的音质偏好。
-    if (track.isDefault && src.includes('/static/bgm/stream/') && bgmAudio.error) {
-      unavailableStreams.add(track.id);
+    // 缺失或无法解码时逐级回退，临时断网不把轻量文件永久标为不可用。
+    if (track.isDefault && /\/static\/bgm\/(?:lite|stream)\//.test(src) &&
+        [3, 4].includes(bgmAudio.error?.code)) {
+      unavailableStreams.add(src);
       loadTrack(trackSource(track), bgmAudio.currentTime);
       return playCurrentTrack(true);
     }
@@ -821,6 +859,10 @@ async function deleteBGMById(id) {
 function bindBGMEvents() {
   var quality = document.getElementById('bgmQuality');
   if (quality) {
+    if (!supportsLite) {
+      quality.querySelector('option[value="lite"]')?.remove();
+      if (musicQuality === 'lite') musicQuality = 'auto';
+    }
     quality.value = musicQuality;
     quality.addEventListener('change', function() { changeQuality(this.value); });
   }
@@ -851,14 +893,32 @@ function bindBGMEvents() {
 
   var name = document.getElementById('bgmTrackName');
   bgmAudio.addEventListener('loadstart', function() { name.textContent = tSync('bpm.loading'); });
-  bgmAudio.addEventListener('waiting', function() { name.textContent = tSync('bpm.buffering'); });
-  bgmAudio.addEventListener('playing', updateTrackName);
+  bgmAudio.addEventListener('waiting', function() {
+    name.textContent = tSync('bpm.buffering');
+    // 跳过起播和拖动。播放中持续缺数据时，本次访问只自动降档一次。
+    if (!supportsLite || musicQuality !== 'auto' || preferLite || !selectedTrack?.isDefault ||
+        !bgmAudio.currentSrc.includes('/bgm/stream/') || bgmAudio.seeking || bgmAudio.currentTime < 0.5) return;
+    clearTimeout(bufferingTimer);
+    var generation = playGeneration;
+    bufferingTimer = setTimeout(function() {
+      if (generation !== playGeneration || bgmAudio.paused || bgmAudio.seeking ||
+          bgmAudio.readyState >= 3 || musicQuality !== 'auto') return;
+      preferLite = true;
+      var src = trackSource(selectedTrack);
+      if (src === bgmAudio.src) return;
+      loadTrack(src, bgmAudio.currentTime);
+      playCurrentTrack(true);
+    }, 2400);
+  });
   bgmAudio.addEventListener('playing', function() {
+    clearTimeout(bufferingTimer);
+    updateTrackName();
     // 首次出声后再准备列表，避免同首页和音频抢带宽。省流模式下由用户打开歌单。
     if (playlistReady || navigator.connection?.saveData) return;
     preparePlaylist(false);
   });
   bgmAudio.addEventListener('canplay', updateTrackName);
+  bgmAudio.addEventListener('seeking', function() { clearTimeout(bufferingTimer); });
   bgmAudio.addEventListener('pause', updateTrackName);
   bgmAudio.addEventListener('error', function() { updateTrackName(); syncPlayback(); });
   bgmAudio.addEventListener('emptied', function() {

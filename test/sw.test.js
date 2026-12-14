@@ -42,6 +42,7 @@ describe('service worker', () => {
   it.each([
     ['static/bgm/desir.mp3', 512 * 1024],
     ['static/bgm/stream/desir.mp3', 256 * 1024],
+    ['static/bgm/lite/desir.m4a', 256 * 1024],
   ])('buffers a longer range of %s without storing partial responses', async (file, size) => {
     const end = 131072 + size - 1;
     const get = vi.fn().mockResolvedValue(new Response('part', {

@@ -200,7 +200,9 @@ GitHub Actions 每日北京时间 06:17（UTC 22:17）运行。也可手动触�
 
 首页依次加载 `variables.css`、`layout.css`、`components.css`、`responsive.css`、`visual-refresh.css`。调整当前配色、导航或移动端界面时，先检查最后的视觉主题层，避免旧样式修改后被覆盖。
 
-音乐列表默认播放 `static/bgm/stream/` 中的 128 kbps MP3。切换到原音质会使用 `static/bgm/` 中的同名文件。替换歌曲时请同步两个版本，核对时长和拖动进度，并在慢网下连续试听至少 30 秒。新增曲目还需更新 `js/bgm.js` 和 `sw.js` 的资源清单。
+音乐列表默认自动选择内置歌曲的音质。一般播放 `static/bgm/stream/` 中的 128 kbps MP3，省流模式、慢网或持续缓冲时优先使用 `static/bgm/lite/` 中的 64 kbps AAC（M4A，索引前置）。不支持 AAC 的浏览器会使用 MP3。手动选择音质后会记住偏好，原音质文件仍在 `static/bgm/`。用户上传的歌曲不受影响。
+
+替换歌曲时请同步三个版本，核对时长、拖动进度与切换音质后的播放位置，并在慢网下连续试听至少 45 秒。新增曲目还需更新 `js/bgm.js` 和 `sw.js` 的资源清单。
 
 内置壁纸会优先使用已下载的图片。直接发布源码并替换同路径壁纸时，请更新 `sw.js` 的 `CACHE_MEDIA` 版本。构建版会根据文件内容自动生成版本。
 

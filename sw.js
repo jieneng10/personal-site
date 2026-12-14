@@ -1,5 +1,5 @@
 /** 只缓存当前站点清单中的公开资源。构建时替换缓存版本及清单。 */
-var CACHE_CORE = 'ps-core-v17';
+var CACHE_CORE = 'ps-core-v18';
 var CACHE_MEDIA = 'ps-media-v16';
 
 var ASSETS = [
@@ -52,6 +52,9 @@ var ASSETS = [
   '/personal-site/static/bgm/stream/desir.mp3',
   '/personal-site/static/bgm/stream/snow.mp3',
   '/personal-site/static/bgm/stream/riya_one.mp3',
+  '/personal-site/static/bgm/lite/desir.m4a',
+  '/personal-site/static/bgm/lite/snow.m4a',
+  '/personal-site/static/bgm/lite/riya_one.m4a',
 ];
 
 // /personal-site/ 部署和根目录预览共用这份清单。
@@ -65,13 +68,13 @@ var mediaPath = /\/static\/(?:bgm|wallpapers)\//;
 var lazyPath = /\/(?:admin|reset-password|404)\.html$|\/js\/(?:admin|cloud|comments)\.js$/;
 
 // Chromium 在部分网络下中断长音频响应后，下一首会长时间收不到数据。
-// 分段约含 13–16 秒音乐，留出下一次网络往返的时间。拖动仍由播放器决定起点。
+// 分段约含 13–32 秒音乐，留出下一次网络往返的时间。拖动仍由播放器决定起点。
 function audioRequest(request) {
-  if (request.destination !== 'audio' || !/\/static\/bgm\/(?:stream\/)?[^/]+\.mp3$/.test(request.url) ||
+  if (request.destination !== 'audio' || !/\/static\/bgm\/(?:(?:stream\/)?[^/]+\.mp3|lite\/[^/]+\.m4a)$/.test(request.url) ||
       !/\b(?:Chrome|HeadlessChrome|Chromium)\//.test(self.navigator?.userAgent || '')) return request;
   var range = /^bytes=(\d+)-$/i.exec(request.headers.get('range'));
   if (!range) return request;
-  var bytes = request.url.includes('/bgm/stream/') ? 256 * 1024 : 512 * 1024;
+  var bytes = /\/bgm\/(?:lite|stream)\//.test(request.url) ? 256 * 1024 : 512 * 1024;
   var end = Number(range[1]) + bytes - 1;
   if (!Number.isSafeInteger(end)) return request;
   var headers = new Headers(request.headers);

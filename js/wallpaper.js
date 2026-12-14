@@ -343,11 +343,15 @@ function stopPreparing() {
   if (pendingWallpaper) pendingWallpaper.cancel();
 }
 
+function wallpaperPriority() {
+  return window.bgmAudio?.paused === false ? 'auto' : 'high';
+}
+
 function prepareWallpaper(wp, lowPriority = false) {
   if (pendingWallpaper?.value === wp.value) {
     if (!lowPriority) {
       pendingWallpaper.lowPriority = false;
-      pendingWallpaper.image.fetchPriority = 'high';
+      pendingWallpaper.image.fetchPriority = wallpaperPriority();
     }
     return pendingWallpaper.ready;
   }
@@ -359,7 +363,7 @@ function prepareWallpaper(wp, lowPriority = false) {
     return Promise.resolve(true);
   }
   var image = new Image();
-  image.fetchPriority = lowPriority ? 'low' : 'high';
+  image.fetchPriority = lowPriority ? 'low' : wallpaperPriority();
   var resolve;
   var ready = new Promise(done => { resolve = done; });
   function finish(ok) {
@@ -387,7 +391,7 @@ function prepareWallpaper(wp, lowPriority = false) {
 
 function canPreloadWallpaper() {
   var connection = navigator.connection;
-  return !document.hidden && !connection?.saveData && !/2g/.test(connection?.effectiveType) &&
+  return !document.hidden && !connection?.saveData && !/2g|3g/.test(connection?.effectiveType) &&
     window.bgmAudio?.paused !== false;
 }
 
@@ -837,9 +841,8 @@ function bindWallpaperEvents() {
   paintWallpaper(displayedWallpaper);
   drawWallpaperDots(defaultItems);
   scheduleNextWallpaper();
-  window.bgmAudio?.addEventListener('play', function() {
-    if (pendingWallpaper?.lowPriority) stopPreparing();
-  });
+  // 已开始的低优先级下载允许完成，以免切图时丢弃已收到的数据再下载一遍。
+  window.bgmAudio?.addEventListener('play', function() { clearTimeout(nextWallpaperTimer); });
   window.bgmAudio?.addEventListener('pause', scheduleNextWallpaper);
   // 文件选择上传
   document.getElementById('wallpaperInput').addEventListener('change', async function() {
@@ -893,7 +896,8 @@ function bindWallpaperEvents() {
       return;
     }
     previewTimer = setTimeout(async () => {
-      if (!dot.isConnected || !canPreloadWallpaper() || (pendingWallpaper && !pendingWallpaper.lowPriority)) return;
+      if (!dot.isConnected || !dot.matches(':hover, :focus-within') || !canPreloadWallpaper() ||
+          (pendingWallpaper && !pendingWallpaper.lowPriority)) return;
       clearTimeout(nextWallpaperTimer);
       if (await prepareWallpaper(wp, true) && dot.isConnected && dot.matches(':hover, :focus-within')) {
         dot.style.background = wp.value + ' center/cover';

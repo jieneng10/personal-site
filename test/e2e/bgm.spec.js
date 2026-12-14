@@ -6,7 +6,7 @@ test('内置音乐只在点播后请求，三首都能播放并暂停', async ({
   await page.route(/^https:/, route => route.abort());
   const audio = [];
   page.on('request', request => {
-    if (request.url().endsWith('.mp3')) audio.push(request.url().split('/').pop());
+    if (/\.(mp3|m4a)$/.test(request.url())) audio.push(request.url().split('/').pop());
   });
   await page.goto('/index.html');
   await expect(page.locator('#bgmPlay')).toHaveAttribute('aria-label', '播放');
@@ -69,6 +69,62 @@ test('内置流畅版缺失时自动使用原曲且不会重复请求', async ({
   expect(attempts).toBe(1);
 });
 
+test('实测本站资源加载缓慢时优先省流，手选音质优先于自动判断', async ({ page }) => {
+  await page.route(/^https:/, route => route.abort());
+  await page.goto('/index.html');
+  test.skip(!await page.evaluate(() => bgmAudio.canPlayType('audio/mp4; codecs="mp4a.40.2"')), '浏览器不支持 AAC');
+  await page.evaluate(() => {
+    const getEntries = performance.getEntriesByType.bind(performance);
+    performance.getEntriesByType = type => type !== 'resource' ? getEntries(type) : [{
+      name: new URL('static/wallpapers/1.webp', document.baseURI).href,
+      transferSize: 160000, encodedBodySize: 159700, duration: 8000,
+    }];
+  });
+  await page.locator('#bgmPlay').click();
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/lite/desir.m4a') && bgmAudio.currentTime > 0.1);
+  await page.evaluate(() => { bgmAudio.currentTime = 32; });
+  await page.waitForFunction(() => bgmAudio.currentTime > 32.1);
+  await page.locator('#bgmPlaylistBtn').click();
+  await page.locator('#bgmQuality').selectOption('stream');
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/stream/desir.mp3') && bgmAudio.currentTime > 32);
+  await page.locator('#btnBgmModalClose').click();
+  await page.locator('#bgmNext').click();
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/stream/snow.mp3') && bgmAudio.currentTime > 0);
+});
+
+test('无法使用省流版时回退到流畅版，保留自动偏好', async ({ page }) => {
+  await page.route(/^https:/, route => route.abort());
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'connection', { value: { saveData: true } });
+    HTMLMediaElement.prototype.canPlayType = () => 'probably';
+  });
+  await page.route('**/lite/desir.m4a', route => route.fulfill({ status: 404 }));
+  await page.goto('/index.html');
+  const triedLite = page.waitForRequest('**/lite/desir.m4a');
+  await page.locator('#bgmPlay').click();
+  await triedLite;
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/stream/desir.mp3') && bgmAudio.currentTime > 0);
+  await expect(page.locator('#bgmQuality')).toHaveValue('auto');
+});
+
+test('持续缓冲时自动切换省流版，沿用播放位置', async ({ page }) => {
+  await page.route(/^https:/, route => route.abort());
+  await page.goto('/index.html');
+  test.skip(!await page.evaluate(() => bgmAudio.canPlayType('audio/mp4; codecs="mp4a.40.2"')), '浏览器不支持 AAC');
+  await page.locator('#bgmPlay').click();
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/stream/desir.mp3') && bgmAudio.currentTime > 0.6);
+  await page.evaluate(() => {
+    // 模拟持续缺数据，转码文件仍由浏览器真实加载和解码。
+    Object.defineProperty(bgmAudio, 'readyState', { value: 2, configurable: true });
+    bgmAudio.addEventListener('emptied', () => { delete bgmAudio.readyState; }, { once: true });
+    bgmAudio.dispatchEvent(new Event('waiting'));
+  });
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/lite/desir.m4a') &&
+    !bgmAudio.paused && bgmAudio.readyState >= 3);
+  expect(await page.evaluate(() => bgmAudio.currentTime)).toBeGreaterThan(0.6);
+  await expect(page.locator('#bgmQuality')).toHaveValue('auto');
+});
+
 async function slowPlaylist(page) {
   await page.addInitScript(() => {
     window.played = [];
@@ -127,14 +183,15 @@ test('慢网切歌仅循环当前列表，省流模式下等到打开歌单再�
   });
   await page.goto('/index.html');
   await page.locator('#bgmPrev').click();
-  expect(await page.evaluate(() => window.played[0])).toMatch(/riya_one\.mp3$/);
+  const extension = await page.evaluate(() => bgmAudio.canPlayType('audio/mp4; codecs="mp4a.40.2"') ? 'm4a' : 'mp3');
+  expect(await page.evaluate(() => window.played[0])).toContain('riya_one.' + extension);
   await page.evaluate(() => window.bgmAudio.dispatchEvent(new Event('playing')));
   expect(await page.evaluate(() => typeof window.finishPlaylist)).toBe('undefined');
   await page.locator('#bgmPlaylistBtn').click();
   await page.waitForFunction(() => typeof window.finishPlaylist === 'function');
   await page.locator('#btnBgmModalClose').click();
   await page.locator('#bgmNext').click();
-  expect(await page.evaluate(() => window.played[1])).toMatch(/desir\.mp3$/);
+  expect(await page.evaluate(() => window.played[1])).toContain('desir.' + extension);
   await page.evaluate(() => window.finishPlaylist());
   await expect(page.locator('#bgmPlaylist .track-name')).toHaveCount(4);
   await page.locator('#bgmPrev').click();
