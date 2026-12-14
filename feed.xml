@@ -8,54 +8,55 @@
   <atom:link href="https://jieneng10.github.io/personal-site/feed.xml" rel="self" type="application/rss+xml"/>
 
   <item>
-    <title>今晚读哪部？五种口味的视觉小说</title>
+    <title>聊聊几部光看开头就很想推下去的gal</title>
     <link>https://jieneng10.github.io/personal-site/#article/1</link>
-    <description>想坐船去姬之岛，还是到凌晨两点的东京赴一场怪谈？从《GINKA》到《樱之刻》，只聊开场和选作理由，附中文版与体验版信息。</description>
-    <pubDate>Sun, 10 May 2026 00:00:00 +0800</pubDate>
+    <description>要我说银花回来后最难写的地方，可能是流星怎么跟她讲自己这五年是怎么过的。然后还有个更难的问题，桔梗和深红到底谁是姐姐。</description>
+    <pubDate>Mon, 14 Dec 2026 00:00:00 +0800</pubDate>
+    <category>Galgame</category>
+    <category>推荐</category>
+    <category>杂谈</category>
+  </item>
+
+  <item>
+    <title>写点关于麻枝准的东西</title>
+    <link>https://jieneng10.github.io/personal-site/#article/2</link>
+    <description>恭介都快毕业了，突然想着要组支棒球队。感觉这种事放在麻枝准的作品里实在是再正常不过了，仔细想想我又很羡慕理树他们。</description>
+    <pubDate>Mon, 14 Dec 2026 00:00:00 +0800</pubDate>
+    <category>麻枝准</category>
+    <category>Key社</category>
+    <category>Galgame</category>
+    <category>音乐</category>
+  </item>
+
+  <item>
+    <title>推完个人线后再看共通线</title>
+    <link>https://jieneng10.github.io/personal-site/#article/3</link>
+    <description>明明是要去推另一个人的线，结果这人还没出场，自己先把刚推完的那个女主的语音又听了一遍。</description>
+    <pubDate>Mon, 14 Dec 2026 00:00:00 +0800</pubDate>
     <category>Galgame</category>
     <category>视觉小说</category>
-    <category>推荐</category>
+    <category>杂谈</category>
   </item>
 
   <item>
-    <title>麻枝准的创作路，从《Kanon》之前说起</title>
-    <link>https://jieneng10.github.io/personal-site/#article/2</link>
-    <description>从 Tactics 时期的《ONE》到《炽焰天穹》，顺着剧本、原案和音乐三种署名，重读麻枝准写过的人和歌。</description>
-    <pubDate>Wed, 22 Apr 2026 00:00:00 +0800</pubDate>
-    <category>Key社</category>
-    <category>麻枝准</category>
-    <category>音乐</category>
-  </item>
-
-  <item>
-    <title>同一个开场，为什么值得读第二遍？</title>
-    <link>https://jieneng10.github.io/personal-site/#article/3</link>
-    <description>《命运石之门》的手机、《Fate/stay night》的三条路线，以及《星之梦》那台坏掉的投影仪，怎样改变我们重读故事的方式？</description>
-    <pubDate>Sun, 15 Mar 2026 00:00:00 +0800</pubDate>
-    <category>视觉小说</category>
-    <category>叙事</category>
-    <category>重读</category>
-  </item>
-
-  <item>
-    <title>从《鳥の詩》到站内歌单，八首原声导听</title>
+    <title>推完gal后听的那些歌（夹带美咲私货）</title>
     <link>https://jieneng10.github.io/personal-site/#article/4</link>
-    <description>把《鳥の詩》接到《夏影》，再听《一番の宝物》的三种录音。沿着曲目表，听听麻枝准写的词与曲，最后回到站内歌单，听 riya 的《one of a kind》。</description>
-    <pubDate>Sat, 28 Feb 2026 00:00:00 +0800</pubDate>
+    <description>本来是想写几首喜欢的歌，结果开了个头就写成了美咲线的玩后感。顺便聊聊AIR、Angel Beats!和泽野弘之的几首曲子。</description>
+    <pubDate>Mon, 14 Dec 2026 00:00:00 +0800</pubDate>
     <category>OST</category>
-    <category>音乐</category>
+    <category>苍之彼方的四重奏</category>
     <category>麻枝准</category>
     <category>泽野弘之</category>
   </item>
 
   <item>
-    <title>第一次读视觉小说，先给自己留一个晚上</title>
+    <title>刚入坑gal的话我会推荐些什么</title>
     <link>https://jieneng10.github.io/personal-site/#article/5</link>
-    <description>从四个开场里挑一部，调好文字、语音和存档。附 PC 简中版本入口，聊聊读到第一个结局后怎么继续。</description>
-    <pubDate>Sat, 10 Jan 2026 00:00:00 +0800</pubDate>
+    <description>要我给个没玩过gal的人解释视觉小说是个啥，我大概会想办法让他去玩魔夜。然后他问我魔夜讲了啥，我又有点说不明白了。</description>
+    <pubDate>Mon, 14 Dec 2026 00:00:00 +0800</pubDate>
     <category>Galgame</category>
-    <category>视觉小说</category>
     <category>入门</category>
+    <category>视觉小说</category>
   </item>
 </channel>
 </rss>
