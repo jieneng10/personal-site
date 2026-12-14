@@ -69,6 +69,8 @@ var playlistTracks = defaultTracks;
 var playlistReady = false;
 var playGeneration = 0;
 var localTrackUrls = new Map();
+var musicQuality = localStorage.getItem('bgmQuality') === 'original' ? 'original' : 'stream';
+var unavailableStreams = new Set();
 
 var bgmAudio = new Audio();
 var savedVolume = parseFloat(localStorage.getItem('bgmVolume'));
@@ -380,7 +382,34 @@ function selectTrack(track, index) {
   });
 }
 
-// 仅播放按钮、上一首/下一首、选择曲目、自然播完时可进入这里。
+function trackSource(track) {
+  var path = track.url;
+  if (track.isDefault && musicQuality === 'stream' && !unavailableStreams.has(track.id)) {
+    path = path.replace('static/bgm/', 'static/bgm/stream/');
+  }
+  return new URL(path, document.baseURI).href;
+}
+
+function loadTrack(src, position) {
+  bgmAudio.src = src;
+  bgmAudio.load();
+  if (position > 0) bgmAudio.currentTime = position;
+}
+
+// 默认曲目切换音质时沿用播放位置，不影响上传的曲目。
+function changeQuality(value) {
+  musicQuality = value;
+  safeSetItem('bgmQuality', value);
+  if (!selectedTrack?.isDefault || !bgmAudio.src) return;
+  var src = trackSource(selectedTrack);
+  if (src === bgmAudio.src) return;
+  var resume = !bgmAudio.paused;
+  ++playGeneration;
+  loadTrack(src, bgmAudio.currentTime);
+  if (resume) playCurrentTrack(true);
+}
+
+// 由播放、切歌、切换音质或自然播完触发。
 // 默认曲目和已经展示的列表在本次用户手势内同步调用 play()，不等待网络。
 async function playCurrentTrack(explicitIndex = false) {
   var generation = ++playGeneration;
@@ -406,16 +435,21 @@ async function playCurrentTrack(explicitIndex = false) {
   }
   var track = tracks[index];
   selectTrack(track, index);
-  var src = new URL(track.url, document.baseURI).href;
+  var src = trackSource(track);
   if (bgmAudio.src !== src || bgmAudio.error) {
-    bgmAudio.src = src;
-    bgmAudio.load();
+    loadTrack(src, 0);
   }
   prepareSpectrum();
   try {
     await bgmAudio.play();
   } catch (error) {
     if (generation !== playGeneration || error.name === 'AbortError') return;
+    // 旧部署或损坏的流畅版无法起播时，只回退一次，保留用户的音质偏好。
+    if (track.isDefault && src.includes('/static/bgm/stream/') && bgmAudio.error) {
+      unavailableStreams.add(track.id);
+      loadTrack(trackSource(track), bgmAudio.currentTime);
+      return playCurrentTrack(true);
+    }
     updateTrackName();
     showToast(error.name === 'NotAllowedError' ? '请再次点击播放' : '当前曲目无法播放，请重试或切换曲目', 'warn');
   }
@@ -785,6 +819,11 @@ async function deleteBGMById(id) {
  *   可以按需决定是否显示（比如 PC 端不需要）。
  */
 function bindBGMEvents() {
+  var quality = document.getElementById('bgmQuality');
+  if (quality) {
+    quality.value = musicQuality;
+    quality.addEventListener('change', function() { changeQuality(this.value); });
+  }
   document.getElementById('bgmVolume').value = bgmAudio.volume * 100;
   document.getElementById('bgmVolume').addEventListener('input', function() {
     bgmAudio.volume = this.value / 100;

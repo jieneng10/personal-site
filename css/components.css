@@ -357,6 +357,15 @@
 
 .modal-title { font-size: 18px; margin-bottom: 16px; color: var(--accent); }
 
+.bgm-quality {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px; font-size: 13px; color: var(--text); margin: 0 0 16px;
+}
+.bgm-quality select {
+  font: inherit; color: inherit; background: var(--btn-hover); border: 1px solid var(--dialog-border);
+  padding: 6px 10px; min-height: 36px; border-radius: 9px; cursor: pointer;
+}
+.bgm-quality option { color: CanvasText; background: Canvas; }
 .bgm-playlist { list-style: none; }
 .bgm-playlist li {
   display: flex; align-items: center; justify-content: space-between;

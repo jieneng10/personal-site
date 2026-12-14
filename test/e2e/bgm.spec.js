@@ -14,15 +14,59 @@ test('内置音乐只在点播后请求，三首都能播放并暂停', async ({
   await expect(page.locator('#bgmPlaylist .track-name')).toHaveCount(3);
   await page.locator('#btnBgmModalClose').click();
   expect(audio).toEqual([]);
-  for (const name of ['desir.mp3', 'snow.mp3', 'riya_one.mp3']) {
+  for (const [name, duration] of [['desir.mp3', 217], ['snow.mp3', 250], ['riya_one.mp3', 354]]) {
     await page.locator(name === 'desir.mp3' ? '#bgmPlay' : '#bgmNext').click();
     await page.waitForFunction(file => window.bgmAudio.currentSrc.endsWith(file) &&
       window.bgmAudio.currentTime > 0 && Number.isFinite(window.bgmAudio.duration), name);
     expect(audio.at(-1)).toBe(name);
+    expect(await page.evaluate(() => bgmAudio.currentSrc)).toContain('/static/bgm/stream/');
+    expect(await page.evaluate(() => Math.round(bgmAudio.duration))).toBe(duration);
   }
   await page.locator('#bgmPlay').click();
   expect(await page.evaluate(() => window.bgmAudio.paused)).toBe(true);
   expect(await page.evaluate(() => localStorage.getItem('bgmTrackIdx'))).toBe('2');
+});
+
+test('切换内置音质保留进度、暂停状态和下次播放偏好', async ({ page }) => {
+  await page.route(/^https:/, route => route.abort());
+  await page.goto('/index.html');
+  await page.locator('#bgmPlay').click();
+  await page.waitForFunction(() => bgmAudio.currentTime > 0.15);
+  expect(await page.evaluate(() => bgmAudio.currentSrc)).toMatch(/\/bgm\/stream\/desir\.mp3$/);
+  await page.evaluate(() => { bgmAudio.currentTime = 22; });
+  await page.waitForFunction(() => bgmAudio.currentTime > 22.1);
+  await page.locator('#bgmPlaylistBtn').click();
+  const quality = page.locator('#bgmQuality');
+  await quality.selectOption('original');
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/bgm/desir.mp3') &&
+    !bgmAudio.paused && bgmAudio.readyState >= 3 && bgmAudio.currentTime >= 22);
+  await page.locator('#btnBgmModalClose').click();
+  await page.locator('#bgmPlay').click();
+  await page.locator('#bgmPlaylistBtn').click();
+  await quality.selectOption('stream');
+  expect(await page.evaluate(() => bgmAudio.paused)).toBe(true);
+  await page.locator('#btnBgmModalClose').click();
+  await page.locator('#bgmPlay').click();
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/stream/desir.mp3') &&
+    !bgmAudio.paused && bgmAudio.readyState >= 3 && bgmAudio.currentTime >= 22);
+  await page.locator('#bgmPlaylistBtn').click();
+  await quality.selectOption('original');
+  await page.reload();
+  await expect(quality).toHaveValue('original');
+  expect(await page.evaluate(() => bgmAudio.paused && !bgmAudio.src)).toBe(true);
+});
+
+test('内置流畅版缺失时自动使用原曲且不会重复请求', async ({ page }) => {
+  await page.route(/^https:/, route => route.abort());
+  let attempts = 0;
+  await page.route('**/bgm/stream/desir.mp3', route => {
+    ++attempts;
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('/index.html');
+  await page.locator('#bgmPlay').click();
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/bgm/desir.mp3') && bgmAudio.currentTime > 0);
+  expect(attempts).toBe(1);
 });
 
 async function slowPlaylist(page) {

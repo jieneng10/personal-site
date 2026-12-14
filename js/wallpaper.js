@@ -109,7 +109,7 @@ var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
  * 不匹配说明有新的 applyWallpaper 调用覆盖了本次操作，应放弃副作用。
  *
  * 【为什么需要竞态守卫】
- *   壁纸切换涉及 Image 预加载 + setTimeout，是多个异步步骤。
+ *   壁纸切换涉及图片下载和解码，是多个异步步骤。
  *   用户快速连续切换时，旧壁纸的 Image.onload 可能在切换完成后才触发，
  *   导致背景图回退。gen 计数器确保只有最新一次调用的回调能生效。
  */
@@ -164,9 +164,8 @@ var _wpLastTouchTime = 0; // B-12: 防止 touchend → click 双重触发
  *   降级策略：云失败 → 用默认 + 本地；本地失败 → 只用默认 + 云。
  */
 async function _fetchAllWallpapers() {
-
+  var local = _readLocalWallpapers().catch(() => []);
   var cloudItems = [];
-  var localItems = [];
 
   // 第 2 层：Supabase 云端壁纸
   // RLS（Row Level Security）自动按登录用户过滤：登录用户只能看到自己的 published 壁纸
@@ -190,13 +189,8 @@ async function _fetchAllWallpapers() {
     } catch (e) { /* cloud unavailable — skip */ }
   }
 
-  // 第 3 层：IndexedDB 本地壁纸（旧数据 / 离线保存）
-  try {
-    localItems = await _readLocalWallpapers();
-  } catch (e) { /* local read failed — skip */ }
-
   // 三源合并，默认壁纸在前，云端其次，本地最后
-  return defaultItems.concat(cloudItems, localItems);
+  return defaultItems.concat(cloudItems, await local);
 }
 
 /**
@@ -339,9 +333,78 @@ function paintWallpaper(wp) {
   displayedWallpaper = wp;
 }
 
-// 新壁纸已加载后才替换。取消慢网络下强制切换到未加载图片的超时逻辑。
+// 只保留最近三张内置图的 Image，和正在准备的一张共享下载及解码。
+var readyWallpapers = new Map();
+var pendingWallpaper;
+var nextWallpaperTimer;
+var wallpaperFade;
+
+function stopPreparing() {
+  if (pendingWallpaper) pendingWallpaper.cancel();
+}
+
+function prepareWallpaper(wp, lowPriority = false) {
+  if (pendingWallpaper?.value === wp.value) {
+    if (!lowPriority) {
+      pendingWallpaper.lowPriority = false;
+      pendingWallpaper.image.fetchPriority = 'high';
+    }
+    return pendingWallpaper.ready;
+  }
+  stopPreparing();
+  var cached = readyWallpapers.get(wp.value);
+  if (cached) {
+    readyWallpapers.delete(wp.value);
+    readyWallpapers.set(wp.value, cached);
+    return Promise.resolve(true);
+  }
+  var image = new Image();
+  image.fetchPriority = lowPriority ? 'low' : 'high';
+  var resolve;
+  var ready = new Promise(done => { resolve = done; });
+  function finish(ok) {
+    if (pendingWallpaper?.image !== image) return;
+    pendingWallpaper = null;
+    image.onload = image.onerror = null;
+    if (ok && wp.isDefault) {
+      readyWallpapers.set(wp.value, image);
+      if (readyWallpapers.size > 3) readyWallpapers.delete(readyWallpapers.keys().next().value);
+    }
+    resolve(ok);
+  }
+  pendingWallpaper = {
+    image, ready, value: wp.value, lowPriority,
+    cancel() { finish(false); image.removeAttribute('src'); },
+  };
+  image.onerror = () => finish(false);
+  image.onload = async () => {
+    try { await image.decode?.(); } catch { /* 已加载的图片仍可用作 CSS 背景 */ }
+    finish(image.naturalWidth > 0);
+  };
+  image.src = wp.value.slice(4, -1);
+  return ready;
+}
+
+function canPreloadWallpaper() {
+  var connection = navigator.connection;
+  return !document.hidden && !connection?.saveData && !/2g/.test(connection?.effectiveType) &&
+    window.bgmAudio?.paused !== false;
+}
+
+function scheduleNextWallpaper() {
+  clearTimeout(nextWallpaperTimer);
+  if (!displayedWallpaper.isDefault) return;
+  nextWallpaperTimer = setTimeout(() => {
+    if (!canPreloadWallpaper() || pendingWallpaper) return;
+    var next = defaultItems[(currentWallpaper + 1) % defaultItems.length];
+    if (!readyWallpapers.has(next.value)) prepareWallpaper(next, true);
+  }, 850);
+}
+
+// 新图解码后立即替换背景，旧图只在桌面端短暂淡出。
 async function applyWallpaper(idx, instant) {
   var gen = ++_wallpaperGen;
+  clearTimeout(nextWallpaperTimer);
   var items = visibleWallpapers;
   if (!items[idx]) {
     items = await getAllWallpapers();
@@ -352,14 +415,11 @@ async function applyWallpaper(idx, instant) {
   currentWallpaper = idx;
   var wp = items[idx];
   var layer = document.getElementById('bgLayer');
-  if (layer) layer.style.opacity = '0';
-  if (displayedWallpaper.value !== wp.value) {
-    var loaded = await new Promise(function(resolve) {
-      var img = new Image();
-      img.onload = function() { resolve(true); };
-      img.onerror = function() { resolve(false); };
-      img.src = wp.value.slice(4, -1);
-    });
+  var previous = displayedWallpaper;
+  if (previous.value === wp.value) {
+    stopPreparing();
+  } else {
+    var loaded = await prepareWallpaper(wp);
     if (gen !== _wallpaperGen) return;
     if (!loaded) {
       currentWallpaper = Math.max(0, items.findIndex(function(item) { return item.id === displayedWallpaper.id; }));
@@ -369,25 +429,36 @@ async function applyWallpaper(idx, instant) {
       return;
     }
   }
-  if (instant || reducedMotion.matches || !layer || window.innerWidth <= 540 || displayedWallpaper.value === wp.value) {
-    paintWallpaper(wp);
-  } else {
-    layer.style.transition = 'opacity 320ms ease';
-    layer.style.backgroundImage = wp.value;
-    layer.style.opacity = '1';
-    setTimeout(function() {
-      if (gen !== _wallpaperGen) return;
-      paintWallpaper(wp);
-      layer.style.opacity = '0';
-    }, 340);
+  wallpaperFade?.cancel();
+  paintWallpaper(wp);
+  if (!instant && !reducedMotion.matches && layer?.animate && window.innerWidth > 540 &&
+      previous.value !== wp.value) {
+    layer.style.backgroundImage = previous.value;
+    wallpaperFade = layer.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: 'ease-out' });
+    wallpaperFade.onfinish = wallpaperFade.oncancel = function() {
+      if (this !== wallpaperFade) return;
+      layer.style.backgroundImage = '';
+      wallpaperFade = null;
+    };
   }
   safeSetItem('wallpaperIdx', currentWallpaper);
-  drawWallpaperDots(items);
+  drawWallpaperDots(visibleWallpapers);
+  scheduleNextWallpaper();
 }
 
-// 仅当前选项或鼠标/键盘指向的选项加载背景，不在页面打开时预取相邻大图。
+var renderedItems;
 function drawWallpaperDots(items) {
   var picker = document.getElementById('wallpaperPicker');
+  if (items === renderedItems) {
+    picker.querySelectorAll('.wp-dot').forEach(function(dot, i) {
+      var active = i === currentWallpaper;
+      dot.classList.toggle('active', active);
+      dot.setAttribute('aria-pressed', String(active));
+      dot.style.background = active ? items[i].value + ' center/cover' : '';
+    });
+    return;
+  }
+  renderedItems = items;
   var focusIdx = document.activeElement?.closest('.wp-dot')?.dataset.wpIdx;
   var uploadFocused = document.activeElement?.id === 'wpUploadBtn';
   picker.innerHTML = items.map(function(wp, i) {
@@ -765,6 +836,11 @@ function bindWallpaperEvents() {
   // 首屏无需等待云端或 IndexedDB。
   paintWallpaper(displayedWallpaper);
   drawWallpaperDots(defaultItems);
+  scheduleNextWallpaper();
+  window.bgmAudio?.addEventListener('play', function() {
+    if (pendingWallpaper?.lowPriority) stopPreparing();
+  });
+  window.bgmAudio?.addEventListener('pause', scheduleNextWallpaper);
   // 文件选择上传
   document.getElementById('wallpaperInput').addEventListener('change', async function() {
     if (this.files.length > 0) {
@@ -803,12 +879,30 @@ function bindWallpaperEvents() {
     }
   });
 
+  // 鼠标扫过一排圆点时，只为停留的那张准备预览。
+  var previewTimer;
+  function cancelPreview() { clearTimeout(previewTimer); }
   function previewWallpaper(e) {
+    cancelPreview();
     var dot = e.target.closest('.wp-dot:not(.active)');
     if (!dot || dot.style.backgroundImage) return;
     var wp = visibleWallpapers[Number(dot.dataset.wpIdx)];
-    if (wp) dot.style.background = wp.value + ' center/cover';
+    if (!wp) return;
+    if (readyWallpapers.has(wp.value)) {
+      dot.style.background = wp.value + ' center/cover';
+      return;
+    }
+    previewTimer = setTimeout(async () => {
+      if (!dot.isConnected || !canPreloadWallpaper() || (pendingWallpaper && !pendingWallpaper.lowPriority)) return;
+      clearTimeout(nextWallpaperTimer);
+      if (await prepareWallpaper(wp, true) && dot.isConnected && dot.matches(':hover, :focus-within')) {
+        dot.style.background = wp.value + ' center/cover';
+      }
+    }, 140);
   }
+  picker.addEventListener('mouseout', cancelPreview);
+  picker.addEventListener('focusout', cancelPreview);
+  picker.addEventListener('click', cancelPreview);
   picker.addEventListener('mouseover', previewWallpaper);
   picker.addEventListener('focusin', previewWallpaper);
   picker.addEventListener('keydown', function(e) {

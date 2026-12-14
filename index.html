@@ -68,6 +68,12 @@
 <div class="modal-overlay hidden" id="bgmModal" role="dialog" aria-modal="true" aria-labelledby="bgmModalTitle">
   <div class="modal">
     <div class="bgm-modal-header"><div class="modal-title" id="bgmModalTitle">🎵 音乐列表</div><button class="panel-close" id="btnBgmModalClose" aria-label="关闭音乐列表">✕</button></div>
+    <label class="bgm-quality" for="bgmQuality">内置歌曲音质
+      <select id="bgmQuality">
+        <option value="stream">流畅 · 128 kbps</option>
+        <option value="original">原音质 · 320 kbps</option>
+      </select>
+    </label>
     <button type="button" class="drop-zone" id="bgmDropZone" style="padding:24px; margin-bottom:16px; border-radius:14px; cursor:pointer;">
       <span style="display:block; font-size:24px; margin-bottom:6px;">+</span>
       <span style="display:block; font-size:12px; color:var(--text-dim);">点击或拖拽添加音乐文件 (mp3/wav/ogg)</span>

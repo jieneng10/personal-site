@@ -1,10 +1,18 @@
-import { closeSync, openSync, readdirSync, readSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { expect, test } from 'vitest';
 
 const folder = new URL('../static/bgm/', import.meta.url);
+const songs = readdirSync(folder).filter(name => name.endsWith('.mp3'));
+
+test.each(songs)('%s 同时保留原曲和体积更小的流畅版', name => {
+  const source = statSync(new URL(name, folder)).size;
+  const stream = statSync(new URL('stream/' + name, folder)).size;
+  expect(stream).toBeGreaterThan(0);
+  expect(stream).toBeLessThan(source);
+});
 
 // 内置 MP3 以 Range 流式播放。过大的 ID3v2 封面曾导致浏览器为探测格式先下载数 MB。
-test.each(readdirSync(folder).filter(name => name.endsWith('.mp3')))('%s 的首个音频帧靠近文件开头', name => {
+test.each(songs.flatMap(name => [name, 'stream/' + name]))('%s 的首个音频帧靠近文件开头', name => {
   const fd = openSync(new URL(name, folder), 'r');
   try {
     const head = Buffer.alloc(10);

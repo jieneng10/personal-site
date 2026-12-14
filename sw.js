@@ -1,5 +1,5 @@
 /** 只缓存当前站点清单中的公开资源。构建时替换缓存版本及清单。 */
-var CACHE_CORE = 'ps-core-v16';
+var CACHE_CORE = 'ps-core-v17';
 var CACHE_MEDIA = 'ps-media-v16';
 
 var ASSETS = [
@@ -49,6 +49,9 @@ var ASSETS = [
   '/personal-site/static/bgm/desir.mp3',
   '/personal-site/static/bgm/snow.mp3',
   '/personal-site/static/bgm/riya_one.mp3',
+  '/personal-site/static/bgm/stream/desir.mp3',
+  '/personal-site/static/bgm/stream/snow.mp3',
+  '/personal-site/static/bgm/stream/riya_one.mp3',
 ];
 
 // /personal-site/ 部署和根目录预览共用这份清单。
@@ -62,13 +65,14 @@ var mediaPath = /\/static\/(?:bgm|wallpapers)\//;
 var lazyPath = /\/(?:admin|reset-password|404)\.html$|\/js\/(?:admin|cloud|comments)\.js$/;
 
 // Chromium 在部分网络下中断长音频响应后，下一首会长时间收不到数据。
-// 仅为内置音乐的开放式范围限定长度，后续位置及拖动仍由播放器请求。
+// 分段约含 13–16 秒音乐，留出下一次网络往返的时间。拖动仍由播放器决定起点。
 function audioRequest(request) {
-  if (request.destination !== 'audio' || !/\/static\/bgm\/[^/]+\.mp3$/.test(request.url) ||
+  if (request.destination !== 'audio' || !/\/static\/bgm\/(?:stream\/)?[^/]+\.mp3$/.test(request.url) ||
       !/\b(?:Chrome|HeadlessChrome|Chromium)\//.test(self.navigator?.userAgent || '')) return request;
   var range = /^bytes=(\d+)-$/i.exec(request.headers.get('range'));
   if (!range) return request;
-  var end = Number(range[1]) + 128 * 1024 - 1;
+  var bytes = request.url.includes('/bgm/stream/') ? 256 * 1024 : 512 * 1024;
+  var end = Number(range[1]) + bytes - 1;
   if (!Number.isSafeInteger(end)) return request;
   var headers = new Headers(request.headers);
   headers.set('range', 'bytes=' + range[1] + '-' + end);
@@ -104,7 +108,11 @@ self.addEventListener('fetch', function(event) {
   var media = mediaPath.test(request.url);
   var cache = caches.open(media ? CACHE_MEDIA : CACHE_CORE).catch(() => null);
   var cached = cache.then(store => store?.match(request)).catch(() => null);
-  var fresh = fetch(audioRequest(request)).catch(() => null);
+  // 内置壁纸随媒体缓存版本更新。命中时不再与音乐争用网络。
+  var wallpaper = request.url.includes('/static/wallpapers/') &&
+    !request.headers.has('range') && request.cache !== 'reload' && request.cache !== 'no-cache';
+  var fresh = (wallpaper ? cached.then(hit => hit ? null : fetch(request)) :
+    fetch(audioRequest(request))).catch(() => null);
   // 后台写入由 waitUntil 保活，配额不足不影响本次请求。分段音频不能替换完整文件。
   event.waitUntil(fresh.then(response => {
     if (response?.status !== 200 || response.redirected ||
@@ -114,8 +122,8 @@ self.addEventListener('fetch', function(event) {
   }).catch(() => console.warn('[sw] cache update failed')));
 
   event.respondWith((async function() {
-    // 页面、数据和媒体先取网络，脚本及样式优先返回缓存并后台更新。
-    var networkFirst = media || request.url === self.registration.scope ||
+    // 页面、数据和音乐先取网络，脚本及样式优先返回缓存并后台更新。
+    var networkFirst = (media && !wallpaper) || request.url === self.registration.scope ||
       /\.(?:html|json|xml)$/.test(request.url) || request.cache === 'reload';
     if (!networkFirst) {
       var hit = await cached;

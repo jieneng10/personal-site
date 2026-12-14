@@ -12,13 +12,15 @@ test('内置音乐跨段播放、拖动至末尾并自动切歌', async ({ page,
     }
   });
   await page.locator('#bgmPlay').click();
-  await page.waitForFunction(() => window.bgmAudio.currentTime > 3.5);
-  expect(ranges[0]).toMatch(/^bytes 0-131071\//);
-  expect(ranges.some(range => range?.startsWith('bytes 131072-'))).toBe(true);
+  await page.waitForFunction(() => window.bgmAudio.currentTime > 0.25);
+  expect(ranges[0]).toMatch(/^bytes 0-262143\//);
+  await page.evaluate(() => { window.bgmAudio.currentTime = 15; });
+  await page.waitForFunction(() => window.bgmAudio.currentTime > 16.8);
+  expect(ranges.some(range => range?.startsWith('bytes 262144-'))).toBe(true);
   await page.locator('#bgmPlay').click();
   expect(await page.evaluate(() => window.bgmAudio.paused)).toBe(true);
   await page.locator('#bgmPlay').click();
-  await page.waitForFunction(() => window.bgmAudio.currentTime > 3.9);
+  await page.waitForFunction(() => window.bgmAudio.currentTime > 17.2);
   await page.evaluate(() => { window.bgmAudio.currentTime = window.bgmAudio.duration - 1; });
   await page.waitForFunction(() => window.bgmAudio.currentSrc.endsWith('/snow.mp3') &&
     window.bgmAudio.currentTime > 0.1);

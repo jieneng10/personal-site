@@ -182,7 +182,7 @@ GitHub Actions 每日北京时间 06:17（UTC 22:17）运行。也可手动触�
 │
 ├── static/                 # 静态资源
 │   ├── wallpapers/         # 6 张默认壁纸（webp）
-│   ├── bgm/                # 3 首默认 BGM（mp3）
+│   ├── bgm/                # 3 首内置原曲，stream/ 存放同名的流畅版 MP3
 │   └── images/             # 默认头像
 │
 ├── scripts/                # 构建/工具脚本
@@ -199,6 +199,10 @@ GitHub Actions 每日北京时间 06:17（UTC 22:17）运行。也可手动触�
 ```
 
 首页依次加载 `variables.css`、`layout.css`、`components.css`、`responsive.css`、`visual-refresh.css`。调整当前配色、导航或移动端界面时，先检查最后的视觉主题层，避免旧样式修改后被覆盖。
+
+音乐列表默认播放 `static/bgm/stream/` 中的 128 kbps MP3。切换到原音质会使用 `static/bgm/` 中的同名文件。替换歌曲时请同步两个版本，核对时长和拖动进度，并在慢网下连续试听至少 30 秒。新增曲目还需更新 `js/bgm.js` 和 `sw.js` 的资源清单。
+
+内置壁纸会优先使用已下载的图片。直接发布源码并替换同路径壁纸时，请更新 `sw.js` 的 `CACHE_MEDIA` 版本。构建版会根据文件内容自动生成版本。
 
 `data/articles.json` 会被公开提供，只能包含 `public:true` 的文章。私密草稿保存在本机忽略目录 `.private/articles.json`，并需单独备份；构建和单元测试会拒绝将未公开文章放回公开 JSON。项目开发服务器拒绝访问 `.private/` 和隐藏目录；不要改用可直接暴露整个项目根目录的通用静态服务器。已提交过的旧版本仍可能存在于 Git 历史中，当前文件移除不能抹去历史记录。
 

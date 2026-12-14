@@ -39,20 +39,37 @@ function createWorker(fetchImpl = vi.fn(), scope = production, userAgent = 'Chro
 }
 
 describe('service worker', () => {
-  it('limits Chromium audio to 128 KiB without storing partial responses', async () => {
+  it.each([
+    ['static/bgm/desir.mp3', 512 * 1024],
+    ['static/bgm/stream/desir.mp3', 256 * 1024],
+  ])('buffers a longer range of %s without storing partial responses', async (file, size) => {
+    const end = 131072 + size - 1;
     const get = vi.fn().mockResolvedValue(new Response('part', {
-      status: 206, headers: { 'Content-Range': 'bytes 131072-262143/8680582' },
+      status: 206, headers: { 'Content-Range': `bytes 131072-${end}/8680582` },
     }));
     const { dispatch, cache } = createWorker(get);
-    const result = await dispatch('static/bgm/desir.mp3', {
+    const result = await dispatch(file, {
       headers: { range: 'bytes=131072-', 'if-range': '"song"' },
     }, 'audio');
     const sent = get.mock.calls[0][0];
-    expect(sent.headers.get('range')).toBe('bytes=131072-262143');
+    expect(sent.headers.get('range')).toBe(`bytes=131072-${end}`);
     expect(sent.headers.get('if-range')).toBe('"song"');
     expect(result.status).toBe(206);
-    expect(result.headers.get('content-range')).toBe('bytes 131072-262143/8680582');
+    expect(result.headers.get('content-range')).toBe(`bytes 131072-${end}/8680582`);
     expect(cache.put).not.toHaveBeenCalled();
+  });
+
+  it('serves a visited wallpaper without another download, but honors explicit reloads', async () => {
+    const get = vi.fn().mockResolvedValue(new Response('new'));
+    const { dispatch, cache } = createWorker(get);
+    cache.match.mockResolvedValue(new Response('seen'));
+    const path = 'static/wallpapers/2.webp';
+    expect(await (await dispatch(path)).text()).toBe('seen');
+    expect(get).not.toHaveBeenCalled();
+    expect(cache.put).not.toHaveBeenCalled();
+    expect(await (await dispatch(path, { cache: 'reload' })).text()).toBe('new');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(cache.put).toHaveBeenCalledTimes(1);
   });
 
   it.each([
