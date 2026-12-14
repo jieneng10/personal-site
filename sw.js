@@ -1,5 +1,5 @@
 /** 只缓存当前站点清单中的公开资源。构建时替换缓存版本及清单。 */
-var CACHE_CORE = 'ps-core-v18';
+var CACHE_CORE = 'ps-core-v19';
 var CACHE_MEDIA = 'ps-media-v16';
 
 var ASSETS = [
@@ -82,6 +82,35 @@ function audioRequest(request) {
   return new Request(request, { headers: headers });
 }
 
+// 每个完整下载的分段单独保存。拖动产生的任意偏移不写入，避免同一首歌反复占用空间。
+function audioPart(request, outgoing) {
+  if (outgoing === request || request.cache === 'reload' || request.cache === 'no-cache') return null;
+  var range = /^bytes=(\d+)-(\d+)$/.exec(outgoing.headers.get('range'));
+  if (!range) return null;
+  var start = Number(range[1]), end = Number(range[2]);
+  if (start % (end - start + 1) !== 0) return null;
+  return { key: request.url + '?audio-part=' + start + '-' + end, start, end };
+}
+
+function validPart(response, part, request) {
+  var range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range'));
+  var tag = request.headers.get('if-range');
+  return range && Number(range[1]) === part.start && Number(range[2]) >= part.start &&
+    Number(range[2]) === Math.min(part.end, Number(range[3]) - 1) &&
+    Number(response.headers.get('content-length')) === Number(range[2]) - part.start + 1 &&
+    !response.headers.has('content-encoding') &&
+    (!tag || tag === response.headers.get('etag') || tag === response.headers.get('last-modified'));
+}
+
+async function savePart(cache, part, response) {
+  // Cache API 不接受 206。只将长度验证过的内容作为独立资源存入专用键。
+  var data = await response.arrayBuffer();
+  if (data.byteLength !== Number(response.headers.get('content-length'))) return;
+  var headers = new Headers(response.headers);
+  headers.delete('vary');
+  await cache.put(part.key, new Response(data, { headers: headers }));
+}
+
 self.addEventListener('install', function(event) {
   event.waitUntil((async function() {
     var cache = await caches.open(CACHE_CORE);
@@ -109,24 +138,36 @@ self.addEventListener('fetch', function(event) {
       request.headers?.has('authorization') || request.cache === 'no-store') return;
 
   var media = mediaPath.test(request.url);
+  var outgoing = audioRequest(request);
+  var part = audioPart(request, outgoing);
   var cache = caches.open(media ? CACHE_MEDIA : CACHE_CORE).catch(() => null);
-  var cached = cache.then(store => store?.match(request)).catch(() => null);
+  var cached = cache.then(async store => {
+    var hit = await store?.match(part ? part.key : request);
+    if (!part || !hit) return hit;
+    if (validPart(hit, part, request)) return new Response(hit.body, { status: 206, headers: hit.headers });
+  }).catch(() => null);
   // 内置壁纸随媒体缓存版本更新。命中时不再与音乐争用网络。
   var wallpaper = request.url.includes('/static/wallpapers/') &&
     !request.headers.has('range') && request.cache !== 'reload' && request.cache !== 'no-cache';
-  var fresh = (wallpaper ? cached.then(hit => hit ? null : fetch(request)) :
-    fetch(audioRequest(request))).catch(() => null);
+  var fresh = (wallpaper || part ? cached.then(hit => hit ? null : fetch(outgoing)) :
+    fetch(outgoing)).catch(() => null);
   // 后台写入由 waitUntil 保活，配额不足不影响本次请求。分段音频不能替换完整文件。
   event.waitUntil(fresh.then(response => {
-    if (response?.status !== 200 || response.redirected ||
+    if (!response || response.redirected ||
         /\b(?:no-store|private)\b/i.test(response.headers.get('cache-control') || '')) return;
+    if (part && response.status === 206 && validPart(response, part, request) &&
+        !/\bno-cache\b/i.test(response.headers.get('cache-control') || '')) {
+      var copyPart = response.clone();
+      return cache.then(store => store && savePart(store, part, copyPart));
+    }
+    if (response.status !== 200) return;
     var copy = response.clone();
     return cache.then(store => store?.put(request, copy));
   }).catch(() => console.warn('[sw] cache update failed')));
 
   event.respondWith((async function() {
     // 页面、数据和音乐先取网络，脚本及样式优先返回缓存并后台更新。
-    var networkFirst = (media && !wallpaper) || request.url === self.registration.scope ||
+    var networkFirst = (media && !wallpaper && !part) || request.url === self.registration.scope ||
       /\.(?:html|json|xml)$/.test(request.url) || request.cache === 'reload';
     if (!networkFirst) {
       var hit = await cached;

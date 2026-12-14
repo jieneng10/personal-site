@@ -43,7 +43,7 @@ describe('service worker', () => {
     ['static/bgm/desir.mp3', 512 * 1024],
     ['static/bgm/stream/desir.mp3', 256 * 1024],
     ['static/bgm/lite/desir.m4a', 256 * 1024],
-  ])('buffers a longer range of %s without storing partial responses', async (file, size) => {
+  ])('buffers a longer range of %s without caching arbitrary seek offsets', async (file, size) => {
     const end = 131072 + size - 1;
     const get = vi.fn().mockResolvedValue(new Response('part', {
       status: 206, headers: { 'Content-Range': `bytes 131072-${end}/8680582` },
@@ -57,6 +57,44 @@ describe('service worker', () => {
     expect(sent.headers.get('if-range')).toBe('"song"');
     expect(result.status).toBe(206);
     expect(result.headers.get('content-range')).toBe(`bytes 131072-${end}/8680582`);
+    expect(cache.put).not.toHaveBeenCalled();
+  });
+
+  it('replays a complete audio segment as 206 without storing it as the song', async () => {
+    const get = vi.fn().mockImplementation(async () => new Response('tail', {
+      status: 206, headers: {
+        'Content-Range': 'bytes 262144-262147/262148', 'Content-Length': '4', 'ETag': '"one"',
+      },
+    }));
+    const { dispatch, cache } = createWorker(get);
+    const path = 'static/bgm/lite/desir.m4a';
+    const options = { headers: { range: 'bytes=262144-' } };
+    expect(await (await dispatch(path, options, 'audio')).text()).toBe('tail');
+    const [key, item] = cache.put.mock.calls[0];
+    expect(key).toBe(production + path + '?audio-part=262144-524287');
+    expect(item.status).toBe(200);
+    cache.match.mockImplementation(async k => k === key ? item.clone() : undefined);
+    const replay = await dispatch(path, options, 'audio');
+    expect(replay.status).toBe(206);
+    expect(replay.headers.get('content-range')).toBe('bytes 262144-262147/262148');
+    expect(await replay.text()).toBe('tail');
+    expect(get).toHaveBeenCalledTimes(1);
+    await dispatch(path, { headers: { range: 'bytes=262144-', 'if-range': '"new"' } }, 'audio');
+    await dispatch(path, { ...options, cache: 'reload' }, 'audio');
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['bytes 0-3/4', '3', 'public'], ['bytes 0-4/5', '5', 'public'],
+    ['bytes 0-3/999999', '4', 'public'], ['bytes 0-3/4', '4', 'private'],
+    ['bytes 0-3/4', '4', 'no-store'], ['bytes 0-3/4', '4', 'no-cache'],
+  ])('does not cache invalid or restricted audio (%s, %s, %s)', async (range, length, policy) => {
+    const { dispatch, cache } = createWorker(async () => new Response('data', {
+      status: 206, headers: {
+        'Content-Range': range, 'Content-Length': length, 'Cache-Control': policy,
+      },
+    }));
+    await dispatch('static/bgm/stream/snow.mp3', { headers: { range: 'bytes=0-' } }, 'audio');
     expect(cache.put).not.toHaveBeenCalled();
   });
 
