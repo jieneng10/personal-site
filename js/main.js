@@ -3,11 +3,12 @@ import { EventBus } from './event-bus.mjs';
 import { sb, showToast } from './supabase.mjs';
 import { initI18n } from './i18n.js';
 import './sakura.js';
-import './anime-news.js';
+// 与新版页面结构配套的模块使用独立地址，避免旧离线缓存返回不兼容的脚本。
+import './anime-news.js?v=20';
 import './home.js';
-import './articles.js';
+import './articles.js?v=20';
 import './wallpaper.js';
-import './bgm.js';
+import './bgm.js?v=20';
 import './settings.js';
 import './nav.js';
 

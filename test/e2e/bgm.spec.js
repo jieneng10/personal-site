@@ -166,6 +166,8 @@ test('云端歌单缓慢时本地歌曲可立即恢复，补齐列表后按曲�
   await expect.poll(() => page.evaluate(() => window.played[0])).toMatch(/^blob:/);
   await page.locator('#bgmPlaylistBtn').click();
   await expect(page.locator('#bgmPlaylist .current')).toContainText('本地歌曲');
+  await expect(page.locator('#bgmQuality')).toBeHidden();
+  await expect(page.locator('#bgmFileSource')).toHaveText('本地 · 原文件');
   await page.locator('#bgmPlaylist .current .track-name').focus();
   await page.waitForFunction(() => typeof window.finishPlaylist === 'function');
   await page.evaluate(() => window.finishPlaylist());
@@ -173,6 +175,9 @@ test('云端歌单缓慢时本地歌曲可立即恢复，补齐列表后按曲�
   await expect(page.locator('#bgmPlaylist .current .track-name')).toBeFocused();
   await expect(page.locator('#bgmTrackName')).toHaveText('本地歌曲');
   expect(await page.evaluate(() => window.played.length)).toBe(1);
+  await page.locator('#bgmPlaylist .track-name').first().click();
+  await expect(page.locator('#bgmQuality')).toBeVisible();
+  await expect(page.locator('#bgmFileSource')).toBeHidden();
 });
 
 test('慢网切歌仅循环当前列表，省流模式下等到打开歌单再查云端', async ({ page }) => {

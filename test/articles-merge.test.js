@@ -94,7 +94,11 @@ describe('文章列表和首页共用真实加载逻辑', () => {
     cloud.order.mockResolvedValueOnce({ data: [privateRow] });
     await window.loadArticles();
     $('#viewToggle [data-view="timeline"]').click();
+    expect($('[data-article-id="2"] .save-article')).toBeNull();
     window.openArticleDetail(2);
+    expect($('#readerSave').hidden).toBe(true);
+    $('#readerSave').click();
+    expect(window.localStorage.getItem('articleBookmarks')).toBeNull();
     window._invalidateArticleCache();
     let resolve;
     cloud.order.mockReturnValueOnce(new Promise(done => { resolve = done; }));

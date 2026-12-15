@@ -230,10 +230,18 @@ test('访客不能进入管理页或读取本地私有草稿', async ({ page }) 
   expect(response.status()).toBe(404);
 });
 
-test('离线缓存可在当前预览路径注册', async ({ page }) => {
-  await page.goto('/index.html');
+test('安装离线缓存后可以直接打开资讯和文章链接', async ({ page }) => {
+  await page.route(/^https:/, route => route.abort());
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await expect.poll(() => page.evaluate(async () => {
     const registration = await navigator.serviceWorker.getRegistration();
-    return registration?.active?.state === 'activated';
+    return registration?.active?.state === 'activated' && !!navigator.serviceWorker.controller;
   }), { timeout: 15000 }).toBe(true);
+  await page.context().setOffline(true);
+  await page.goto('/index.html#news', { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#newsSearch')).toBeVisible();
+  await page.goto('/#articles', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#viewToggle')).toBeVisible();
+  await expect(page.locator('.article-title').first()).toBeVisible();
 });

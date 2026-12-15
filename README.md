@@ -6,9 +6,9 @@ Galgame · 动漫 OST · 视觉小说 / 纯静态 SPA · Supabase 后端 · GitH
 
 一个以 Galgame / 动漫音乐 / 视觉小说为主题的个人主页。功能包括：
 
-- **文章**：Markdown 长文，标签筛选 + 搜索，卡片/时间线双视图，投稿系统
-- **资讯**：每日自动抓取二次元资讯（AniList + MyAnimeList + Bilibili），智能过滤，右侧滑出侧栏
-- **壁纸 / BGM**：可切换壁纸（圆点懒加载），背景音乐播放器（缓冲提示 + 频谱可视化）
+- **文章**支持全文搜索、标签筛选、时间线和收藏。阅读时可以调节字号、查看进度。收藏只在当前浏览器保存公开文章的编号。
+- **资讯**合并手动发布和每日采集的内容，可按来源和关键词筛选。刷新失败时保留上一次的列表。
+- **壁纸与音乐**支持切换壁纸、调节音质和音量、查看缓冲进度、单曲循环和添加音乐。
 - **云盘**：Supabase Storage 文件上传/下载/删除，拖拽上传
 - **留言**：游客可提交，管理员审核后展示，回复嵌套
 - **管理后台**：文章 CRUD、资讯管理、壁纸/BGM 审核、文件管理，内联编辑器 + Markdown 实时预览
@@ -170,7 +170,8 @@ GitHub Actions 每日北京时间 06:17（UTC 22:17）运行。也可手动触�
 │   ├── layout.css          # 布局 + 导航 + 面板
 │   ├── components.css      # 组件样式
 │   ├── responsive.css      # 响应式适配
-│   └── visual-refresh.css  # 当前视觉主题与细节覆盖层
+│   ├── visual-refresh.css  # 全站视觉主题
+│   └── library.css         # 文章、资讯和音乐播放器
 │
 ├── data/                   # 静态数据
 │   ├── articles.json       # 公开文章兜底数据（只含 public:true）
@@ -198,7 +199,7 @@ GitHub Actions 每日北京时间 06:17（UTC 22:17）运行。也可手动触�
     └── e2e/                # Playwright E2E
 ```
 
-首页依次加载 `variables.css`、`layout.css`、`components.css`、`responsive.css`、`visual-refresh.css`。调整当前配色、导航或移动端界面时，先检查最后的视觉主题层，避免旧样式修改后被覆盖。
+首页依次加载 `variables.css`、`layout.css`、`components.css`、`responsive.css`、`visual-refresh.css`、`library.css`。调整当前配色、导航或移动端界面时，先检查最后两个文件，避免旧样式修改后被覆盖。
 
 音乐列表默认自动选择内置歌曲的音质。一般播放 `static/bgm/stream/` 中的 128 kbps MP3，省流模式、慢网或持续缓冲时优先使用 `static/bgm/lite/` 中的 64 kbps AAC（M4A，索引前置）。不支持 AAC 的浏览器会使用 MP3。手动选择音质后会记住偏好，原音质文件仍在 `static/bgm/`。用户上传的歌曲不受影响。
 
@@ -227,7 +228,7 @@ GitHub Actions 每日北京时间 06:17（UTC 22:17）运行。也可手动触�
 
 ### BGM 不播放 / 加载慢
 
-音乐仅在主动播放、切歌或选择曲目后响起。等待音频时，曲名位置会显示“加载中”或“缓冲中”。
+点击播放、切歌或选择曲目后才开始播放。迷你播放器和音乐窗口同步显示播放状态和缓冲进度。关闭音乐窗口后可以继续听歌。
 
 ### 壁纸切换异常
 

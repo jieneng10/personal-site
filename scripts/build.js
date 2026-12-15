@@ -125,8 +125,9 @@ try {
 // HTML 和 modulepreload 共用一个入口，保留原有 SDK 的 async 和基础脚本的 defer。
 const entry = path.join(DIST, 'index.html');
 const html = fs.readFileSync(entry, 'utf-8');
-if (!html.includes('src="js/main.js"')) throw new Error('找不到页面模块入口');
-fs.writeFileSync(entry, html.replaceAll('"js/main.js"', '"js/bundle.min.js"'));
+const moduleUrl = html.match(/src="(js\/main\.js(?:\?v=\d+)?)"/)?.[1];
+if (!moduleUrl) throw new Error('找不到页面模块入口');
+fs.writeFileSync(entry, html.replaceAll('"' + moduleUrl + '"', '"js/bundle.min.js"'));
 
 // 3. 自动生成 Service Worker ASSETS 列表
 // ============================================================

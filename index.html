@@ -35,12 +35,13 @@
 <link rel="manifest" href="manifest.json">
 <link rel="preload" href="data/articles.json" as="fetch" crossorigin>
 <link rel="preload" href="data/i18n/zh-CN.json" as="fetch" crossorigin>
-<link rel="modulepreload" href="js/main.js">
+<link rel="modulepreload" href="js/main.js?v=20">
 <link rel="stylesheet" href="css/variables.css">
 <link rel="stylesheet" href="css/layout.css">
 <link rel="stylesheet" href="css/components.css">
 <link rel="stylesheet" href="css/responsive.css">
 <link rel="stylesheet" href="css/visual-refresh.css">
+<link rel="stylesheet" href="css/library.css">
 </head>
 <body>
 
@@ -53,13 +54,20 @@
 <div class="modal-overlay hidden" id="articleModal" role="dialog" aria-modal="true" aria-labelledby="articleModalTitle">
   <div class="modal">
     <div class="article-modal-header">
-      <div>
-        <div class="modal-title" id="articleModalTitle" style="margin-bottom:4px;"></div>
-        <div style="font-size:12px; color:var(--text-dim);" id="articleModalMeta"></div>
+      <div class="reader-context">
+        <span id="readerSection">文章</span>
+        <span id="readerPercent"></span>
       </div>
+      <button type="button" class="reader-tool" id="readerSize" title="切换正文字号" aria-label="切换正文字号">Aa</button>
+      <button type="button" class="reader-tool" id="readerSave" aria-pressed="false" aria-label="收藏文章" title="收藏文章">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4z"/></svg>
+      </button>
       <button class="panel-close" id="btnArticleModalClose" aria-label="关闭文章">✕</button>
+      <div id="readerProgress" aria-hidden="true"></div>
     </div>
-    <div id="articleModalTags" style="margin-bottom:16px;"></div>
+    <h1 class="modal-title" id="articleModalTitle"></h1>
+    <div id="articleModalMeta"></div>
+    <div id="articleModalTags"></div>
     <div id="articleModalContent"></div>
   </div>
 </div>
@@ -67,19 +75,49 @@
 <!-- BGM Playlist Modal -->
 <div class="modal-overlay hidden" id="bgmModal" role="dialog" aria-modal="true" aria-labelledby="bgmModalTitle">
   <div class="modal">
-    <div class="bgm-modal-header"><div class="modal-title" id="bgmModalTitle">🎵 音乐列表</div><button class="panel-close" id="btnBgmModalClose" aria-label="关闭音乐列表">✕</button></div>
-    <label class="bgm-quality" for="bgmQuality">内置歌曲音质
-      <select id="bgmQuality">
-        <option value="auto">自动</option>
-        <option value="lite">省流 · 64 kbps</option>
-        <option value="stream">流畅 · 128 kbps</option>
-        <option value="original">原音质 · 320 kbps</option>
-      </select>
-    </label>
-    <button type="button" class="drop-zone" id="bgmDropZone" style="padding:24px; margin-bottom:16px; border-radius:14px; cursor:pointer;">
-      <span style="display:block; font-size:24px; margin-bottom:6px;">+</span>
-      <span style="display:block; font-size:12px; color:var(--text-dim);">点击或拖拽添加音乐文件 (mp3/wav/ogg)</span>
-    </button>
+    <div class="bgm-modal-header">
+      <h2 class="modal-title" id="bgmModalTitle">音乐播放器</h2>
+      <button class="panel-close" id="btnBgmModalClose" aria-label="关闭音乐播放器">✕</button>
+    </div>
+    <section class="now-playing" aria-label="当前歌曲">
+      <div class="record-art" aria-hidden="true"><div class="record-disc"></div></div>
+      <div class="player-caption"><i></i><span id="bgmModalStatus" role="status">待播放</span></div>
+      <h3 id="bgmModalTrackName"></h3>
+      <label class="bgm-quality" for="bgmQuality"><span class="sr-only">内置歌曲音质</span>
+        <select id="bgmQuality" title="内置歌曲音质">
+          <option value="auto">自动音质</option>
+          <option value="lite">省流 · 64 kbps</option>
+          <option value="stream">流畅 · 128 kbps</option>
+          <option value="original">原音质 · 320 kbps</option>
+        </select>
+      </label>
+      <span id="bgmFileSource" hidden></span>
+    </section>
+    <div class="player-seek">
+      <span class="bgm-time" id="bgmModalCurrentTime">0:00</span>
+      <div class="bgm-progress-wrap" id="bgmModalProgressWrap" role="slider" tabindex="0" aria-label="播放进度">
+        <div class="buffer-bar" id="bgmModalBufferBar"></div>
+        <div class="bgm-progress-bar" id="bgmModalProgressBar"></div>
+      </div>
+      <span class="bgm-time" id="bgmModalDuration">0:00</span>
+    </div>
+    <div class="player-controls">
+      <button type="button" id="bgmRepeat" class="bgm-btn" aria-label="单曲循环" aria-pressed="false" title="单曲循环">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 2 3 3-3 3M18 5H8a5 5 0 0 0-5 5v2m6 10-3-3 3-3M6 19h10a5 5 0 0 0 5-5v-2M11 11l1-1v4"/></svg>
+      </button>
+      <div class="transport">
+        <button class="bgm-btn" id="bgmModalPrev" aria-label="上一首" title="上一首"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M18 5 8 12l10 7z"/></svg></button>
+        <button class="bgm-btn play-toggle" id="bgmModalPlay" aria-label="播放" title="播放"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8Z"/><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg></button>
+        <button class="bgm-btn" id="bgmModalNext" aria-label="下一首" title="下一首"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M6 5l10 7-10 7z"/></svg></button>
+      </div>
+      <label class="player-volume"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4 5 9H2v6h3l6 5zM15 9q3 3 0 6m3-9q6 6 0 12"/></svg><input type="range" id="bgmModalVolume" aria-label="音量" min="0" max="100" value="40"></label>
+    </div>
+    <div class="queue-heading">
+      <h3>播放列表 <span id="bgmCount"></span></h3>
+      <button type="button" class="drop-zone" id="bgmDropZone" title="点击选择或拖入音乐文件">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>添加音乐
+      </button>
+    </div>
     <ul class="bgm-playlist" id="bgmPlaylist"></ul>
   </div>
 </div>
@@ -114,7 +152,7 @@
     </button>
   </div>
   <div class="sidebar-bottom">
-    <button class="side-sys-btn" id="btnBgm" title="BGM" aria-label="音乐播放器"><svg viewBox="0 0 24 24" class="nav-icon nav-icon-sys"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></button>
+    <button class="side-sys-btn" id="btnBgm" title="音乐播放器" aria-label="音乐播放器"><svg viewBox="0 0 24 24" class="nav-icon nav-icon-sys"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span class="side-sys-label" aria-hidden="true">音乐</span></button>
     <button class="side-sys-btn" id="btnMore" title="更多" aria-label="更多选项" aria-controls="moreMenu" aria-expanded="false"><svg viewBox="0 0 24 24" class="nav-icon nav-icon-sys"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg><span class="side-sys-label" aria-hidden="true">更多</span></button>
     <button class="side-sys-btn" id="btnLock" title="登录" aria-label="登录/登出"><svg viewBox="0 0 24 24" class="nav-icon nav-icon-sys"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></button>
   </div>
@@ -123,7 +161,7 @@
     <button class="more-menu-item more-section-item" data-section="cloud">文件</button>
     <button class="more-menu-item more-section-item" data-section="submit">投稿</button>
     <button class="more-menu-item more-section-item admin-only" data-section="admin" style="display:none;">管理</button>
-    <button class="more-menu-item" id="btnMoreBgm" data-action="bgm">🎵 BGM</button>
+    <button class="more-menu-item" id="btnMoreBgm" data-action="bgm">🎵 音乐播放器</button>
     <button class="more-menu-item" id="btnMoreFullscreen" data-action="fullscreen">⛶ 全屏</button>
     <button class="more-menu-item" id="btnMoreLogin" data-action="login">🔒 登录</button>
   </div>
@@ -220,12 +258,21 @@
 
     <!-- Section: Articles -->
     <div class="panel-section" id="sec-articles">
-      <input type="text" class="article-search" id="articleSearch" placeholder="搜索文章" aria-label="搜索文章">
-      <div class="view-toggle" id="viewToggle">
-        <button type="button" class="view-option active" data-view="cards" aria-pressed="true">卡片</button>
-        <button type="button" class="view-option" data-view="timeline" aria-pressed="false">时间线</button>
+      <div class="library-search">
+        <input type="search" class="article-search" id="articleSearch" placeholder="搜索标题、正文或标签" aria-label="搜索文章">
+        <button type="button" id="tagToggle" aria-expanded="false" aria-controls="filterBar">
+          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/></svg><span>标签</span>
+        </button>
       </div>
-      <div class="filter-bar" id="filterBar"></div>
+      <div class="filter-bar" id="filterBar" hidden></div>
+      <div class="library-tools">
+        <div class="view-toggle" id="viewToggle" role="group" aria-label="文章视图">
+          <button type="button" class="view-option active" data-view="cards" aria-pressed="true">全部文章</button>
+          <button type="button" class="view-option" data-view="timeline" aria-pressed="false">时间线</button>
+          <button type="button" class="view-option" data-view="saved" aria-pressed="false">收藏</button>
+        </div>
+        <span id="articleCount" role="status"></span>
+      </div>
       <div class="article-grid" id="articleGrid"></div>
     </div>
 
@@ -470,7 +517,7 @@
 <div class="news-sidebar" role="region" aria-labelledby="newsHeaderDate" id="newsSidebar" tabindex="-1" inert>
   <div class="news-header">
     <span class="news-header-date" id="newsHeaderDate"></span>
-    <button class="news-refresh-btn" id="btnNewsRefresh" aria-label="刷新资讯" title="刷新">⟳</button>
+    <button class="news-refresh-btn" id="btnNewsRefresh" aria-label="刷新资讯" title="刷新"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6"/></svg></button>
     <button class="panel-close" type="button" id="btnCloseNews" aria-label="关闭资讯">✕</button>
   </div>
   <div class="news-body" id="newsList">
@@ -481,17 +528,18 @@
 <!-- BGM Player -->
 <div class="bgm-player" id="bgmPlayer">
   <button class="bgm-btn" id="bgmPrev" aria-label="上一首" title="上一首"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M18 5 8 12l10 7z"/></svg></button>
-  <button class="bgm-btn" id="bgmPlay" title="播放">▶</button>
+  <button class="bgm-btn play-toggle" id="bgmPlay" title="播放" aria-label="播放"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8Z"/><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg></button>
   <button class="bgm-btn" id="bgmNext" aria-label="下一首" title="下一首"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5v14M6 5l10 7-10 7z"/></svg></button>
-  <span class="bgm-track-name" id="bgmTrackName">音乐</span>
+  <div class="mini-track"><span class="bgm-track-name" id="bgmTrackName">音乐</span><span id="bgmStatus"></span></div>
   <span class="bgm-time" id="bgmCurrentTime">0:00</span>
   <span class="bgm-time" style="color:var(--text-dim);">/</span>
   <span class="bgm-time" id="bgmDuration">0:00</span>
-  <div class="bgm-progress-wrap" id="bgmProgressWrap" title="拖动快进">
+  <div class="bgm-progress-wrap" id="bgmProgressWrap" role="slider" tabindex="0" aria-label="播放进度" title="拖动或用方向键调整进度">
+    <div class="buffer-bar" id="bgmBufferBar"></div>
     <div class="bgm-progress-bar" id="bgmProgressBar"></div>
   </div>
-  <input type="range" class="bgm-volume" id="bgmVolume" min="0" max="100" value="40" title="音量">
-  <button class="bgm-playlist-btn" id="bgmPlaylistBtn" aria-label="播放列表" title="播放列表">☰</button>
+  <input type="range" class="bgm-volume" id="bgmVolume" min="0" max="100" value="40" title="音量" aria-label="音量">
+  <button class="bgm-playlist-btn" id="bgmPlaylistBtn" aria-label="播放列表" title="播放列表"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h17M3 11h9M3 17h6M20 11v6m0-6 2 1"/><ellipse cx="17" cy="18" rx="3" ry="2.4"/></svg></button>
 </div>
 
 <script id="supabaseSDK" src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" async></script>
@@ -499,6 +547,6 @@
 <script src="js/supabase.js" defer></script>
 <script src="js/marked.min.js" defer></script>
 
-<script type="module" src="js/main.js"></script>
+<script type="module" src="js/main.js?v=20"></script>
 </body>
 </html>

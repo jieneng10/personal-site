@@ -3,6 +3,9 @@ import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 const source = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const main = readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+const entry = index.match(/src="(js\/main\.js[^"]*)"/)[1];
 const production = 'https://site.example/personal-site/';
 
 function createWorker(fetchImpl = vi.fn(), scope = production, userAgent = 'Chrome/130.0') {
@@ -130,6 +133,12 @@ describe('service worker', () => {
     expect(assets).toContain(scope);
     expect(assets).toContain(scope + 'index.html');
     expect(assets).toContain(scope + 'js/home.js');
+    expect(assets).toContain(scope + 'css/library.css');
+    expect(assets).toContain(scope + entry);
+    expect(index).toContain('rel="modulepreload" href="' + entry + '"');
+    for (const [, module] of main.matchAll(/^import .*?['"]\.\/([^'"]+)['"]/gm)) {
+      expect(assets).toContain(scope + 'js/' + module);
+    }
     expect(assets).toContain(scope + 'static/images/default-avatar.webp');
     expect(assets.every(asset => asset.startsWith(scope))).toBe(true);
     expect(assets.join(' ')).not.toMatch(/\/bgm\/|\/wallpapers\/|\/(?:bundle\.min|cloud|comments|admin)\.js/);
@@ -137,7 +146,9 @@ describe('service worker', () => {
 
   it.each([
     ['https://cdn.example/script.js'], ['/other-site/'], ['data/admin-overrides.json'],
-    ['reset-password.html?code=example'], ['index.html', { headers: { authorization: 'example' } }],
+    ['reset-password.html?code=example'], ['index.html?code=example#articles'],
+    ['#access_token=example'], ['index.html#access_token=example#news'], ['data/articles.json#articles'],
+    ['index.html', { headers: { authorization: 'example' } }],
     ['index.html', { method: 'POST' }], ['index.html', { cache: 'no-store' }],
   ])('leaves requests outside the public allowlist to the browser: %s', async (path, options) => {
     const { dispatch, caches } = createWorker();
@@ -154,11 +165,17 @@ describe('service worker', () => {
     expect(caches.open).toHaveBeenCalledWith(expect.stringMatching(cacheName));
   });
 
-  it.each(['', 'data/articles.json', 'data/anime-news.json'])('prefers a fresh %s and saves it', async path => {
+  it.each(['', '#articles', 'index.html#news', 'data/articles.json', 'data/anime-news.json'])('prefers a fresh %s and saves it', async path => {
     const { dispatch, cache } = createWorker(vi.fn().mockResolvedValue(new Response('current')));
     cache.match.mockResolvedValue(new Response('previous'));
     expect(await (await dispatch(path)).text()).toBe('current');
     expect(await cache.put.mock.calls[0][1].text()).toBe('current');
+  });
+
+  it.each(['#articles', 'index.html#news', '#article/1'])('opens the cached page offline at %s', async path => {
+    const { dispatch, cache } = createWorker(vi.fn().mockRejectedValue(new Error('offline')));
+    cache.match.mockResolvedValue(new Response('cached page'));
+    expect(await (await dispatch(path)).text()).toBe('cached page');
   });
 
   it('uses offline news on initial load but signals a failed manual refresh', async () => {
@@ -174,7 +191,7 @@ describe('service worker', () => {
       new Response('private content', { headers: { 'cache-control': 'private, no-store' } })
     ));
     cache.match.mockResolvedValue(new Response('cached script'));
-    expect(await (await dispatch('js/main.js')).text()).toBe('cached script');
+    expect(await (await dispatch(entry)).text()).toBe('cached script');
     expect(cache.put).not.toHaveBeenCalled();
   });
 });

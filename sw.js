@@ -1,5 +1,5 @@
 /** 只缓存当前站点清单中的公开资源。构建时替换缓存版本及清单。 */
-var CACHE_CORE = 'ps-core-v19';
+var CACHE_CORE = 'ps-core-v20';
 var CACHE_MEDIA = 'ps-media-v16';
 
 var ASSETS = [
@@ -15,22 +15,23 @@ var ASSETS = [
   '/personal-site/css/components.css',
   '/personal-site/css/responsive.css',
   '/personal-site/css/visual-refresh.css',
+  '/personal-site/css/library.css',
   '/personal-site/js/shared.js',
   '/personal-site/js/supabase.js',
   '/personal-site/js/marked.min.js',
   '/personal-site/js/admin.js',
   '/personal-site/js/sakura.js',
-  '/personal-site/js/articles.js',
+  '/personal-site/js/articles.js?v=20',
   '/personal-site/js/wallpaper.js',
-  '/personal-site/js/bgm.js',
+  '/personal-site/js/bgm.js?v=20',
   '/personal-site/js/cloud.js',
   '/personal-site/js/settings.js',
   '/personal-site/js/nav.js',
-  '/personal-site/js/main.js',
+  '/personal-site/js/main.js?v=20',
   '/personal-site/js/home.js',
   '/personal-site/js/comments.js',
   '/personal-site/js/i18n.js',
-  '/personal-site/js/anime-news.js',
+  '/personal-site/js/anime-news.js?v=20',
   '/personal-site/js/config.mjs',
   '/personal-site/js/event-bus.mjs',
   '/personal-site/js/cache.mjs',
@@ -133,8 +134,13 @@ self.addEventListener('activate', function(event) {
 
 self.addEventListener('fetch', function(event) {
   var request = event.request;
-  // 严格匹配完整 URL，跳过带查询参数的登录回调和其他同源应用。
-  if (request.method !== 'GET' || !publicUrls.has(request.url) ||
+  // 仅对首页的已知路由共用页面缓存，带登录参数或其他片段的 URL 不进入缓存。
+  var resource = request.url;
+  if (/#(?:home|articles|article\/\d+|news|comments|settings|cloud|submit|admin|auth)$/.test(resource)) {
+    var page = resource.slice(0, resource.lastIndexOf('#'));
+    if (page === self.registration.scope || page === scopedAssetUrl('index.html')) resource = page;
+  }
+  if (request.method !== 'GET' || !publicUrls.has(resource) ||
       request.headers?.has('authorization') || request.cache === 'no-store') return;
 
   var media = mediaPath.test(request.url);
@@ -167,8 +173,8 @@ self.addEventListener('fetch', function(event) {
 
   event.respondWith((async function() {
     // 页面、数据和音乐先取网络，脚本及样式优先返回缓存并后台更新。
-    var networkFirst = (media && !wallpaper && !part) || request.url === self.registration.scope ||
-      /\.(?:html|json|xml)$/.test(request.url) || request.cache === 'reload';
+    var networkFirst = (media && !wallpaper && !part) || resource === self.registration.scope ||
+      /\.(?:html|json|xml)$/.test(resource) || request.cache === 'reload';
     if (!networkFirst) {
       var hit = await cached;
       if (hit) return hit;
@@ -176,7 +182,7 @@ self.addEventListener('fetch', function(event) {
     var response = await fresh;
     if (response && response.status < 500) return response;
     // 手动刷新资讯时让调用者知道失败，避免把离线旧数据当成更新成功。
-    if (!(request.cache === 'reload' && request.url.endsWith('/data/anime-news.json'))) {
+    if (!(request.cache === 'reload' && resource.endsWith('/data/anime-news.json'))) {
       var fallback = await cached;
       if (fallback) return fallback;
     }

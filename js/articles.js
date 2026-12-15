@@ -39,8 +39,13 @@ var activeFilter = '全部';
 /** 搜索框输入的关键词。空字符串表示不搜索。 */
 var searchQuery = '';
 
-/** 视图模式：'cards'（卡片视图）或 'timeline'（时间线视图）。 */
+/** 卡片、时间线与仅限本机的公开文章收藏。 */
 var articleView = 'cards';
+const bookmarks = new Set();
+try {
+  const ids = JSON.parse(window.localStorage.getItem('articleBookmarks'));
+  if (Array.isArray(ids)) ids.filter(id => /^\d+$/.test(id)).forEach(id => bookmarks.add(String(id)));
+} catch { /* 本机存储不可用时仍可在当前页面收藏。 */ }
 
 /** 所有可用标签的数组，首项固定为 '全部'。 */
 var allTags = [];
@@ -145,7 +150,7 @@ async function _fetchArticleData() {
     return {
       id: a.id, title: a.title || '', public: a.public === true,
       date: (a.created_at || a.date || '').slice(0, 10),
-      excerpt: a.excerpt || '', tags: a.tags || [],
+      excerpt: a.excerpt || '', tags: Array.isArray(a.tags) ? a.tags.filter(t => typeof t === 'string' && t.trim()) : [],
       url: safeReadingUrl(a.url), cover: a.cover, recommended: a.recommended, spoiler: a.spoiler,
     };
   });
@@ -265,18 +270,18 @@ function invalidateArticleCache() {
  */
 function getFilteredArticles() {
   var filtered = articles;
+  if (articleView === 'saved') {
+    filtered = filtered.filter(a => a.public && bookmarks.has(String(a.id)));
+  }
   if (activeFilter !== '全部') {
     filtered = filtered.filter(function(a) { return a.tags.includes(activeFilter); });
   }
   if (searchQuery) {
-    var q = searchQuery.toLowerCase();
+    const terms = searchQuery.normalize('NFKC').toLowerCase().split(/\s+/);
     filtered = filtered.filter(function(a) {
-      // Check title, excerpt, tags, and fallback to full article content from _articleMap
-      var content = (_articleMap[a.id] && _articleMap[a.id].content) || '';
-      return a.title.toLowerCase().indexOf(q) !== -1
-        || a.excerpt.toLowerCase().indexOf(q) !== -1
-        || a.tags.some(function(t) { return t.toLowerCase().indexOf(q) !== -1; })
-        || content.toLowerCase().indexOf(q) !== -1;
+      const haystack = [a.title, a.excerpt, ...a.tags, _articleMap[a.id]?.content]
+        .join(' ').normalize('NFKC').toLowerCase();
+      return terms.every(term => haystack.includes(term));
     });
   }
   return filtered;
@@ -385,103 +390,84 @@ function showSkeleton() {
   grid.innerHTML = skeletonCards.join('');
 }
 
-/**
- * renderArticles —— 以当前视图模式渲染文章列表。
- *
- * 【它做什么】
- *   根据 articleView 的值渲染为卡片视图或时间线视图。
- *   卡片视图：封面图 + 标题 + 日期 + 摘要 + 标签
- *   时间线视图：按年份分组，每组内有日期 + 标题 + 摘要 + 标签
- *   管理员登录时额外注入删除按钮。
- *
- * 【数据流向】
- *   getFilteredArticles() → HTML 字符串 → #articleGrid 或 #articleTimeline 的 innerHTML
- *
- * 【输入】
- *   无。依赖闭包 articleView、articles、activeFilter、searchQuery。
- *
- * 【输出】
- *   无。
- *
- * 【调用者】
- *   loadArticles()、setFilter()、bindSearchEvents() 中的搜索输入事件、
- *   bindArticleDelegation() 中的视图切换。
- *   也通过 window.renderArticles 暴露给外部。
- *
- * 【副作用】
- *   修改 #articleGrid 和 #articleTimeline 的 innerHTML。
- *
- * 【为什么同时维护两个容器（grid + timeline）】
- *   卡片视图和时间线视图的 DOM 结构差异很大，放在同一个容器内切换会导致
- *   大量的 DOM 操作和重绘。两个独立容器 + display 切换更高效，也更容易维护。
- */
-function renderArticles() {
-  var filtered = getFilteredArticles();
-  var grid = document.getElementById('articleGrid');
-  var timeline = ensureTimelineEl();
+// 阅读时长按每分钟约 400 字估算，忽略空白及 Markdown 链接地址。
+function readingTime(article) {
+  const text = String(article?.content || '').replace(/\]\([^)]*\)|\s/g, '');
+  return text.length ? '约 ' + Math.ceil(text.length / 400) + ' 分钟' : '';
+}
 
-  if (articleView === 'cards') {
-    timeline.classList.remove('active');
-    grid.classList.add('active');
-    grid.style.display = '';
-    timeline.style.display = 'none';
-    if (filtered.length === 0) {
-      grid.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📝</div><div>' + (searchQuery ? '没有找到匹配的文章' : '暂无文章') + '</div></div>';
-      return;
-    }
-    grid.innerHTML = filtered.map(function(a) {
-      var coverHtml = a.cover ? '<img class="article-cover" src="' + escHtml(a.cover) + '" alt="" loading="lazy">' : '';
-      var recBadge = a.recommended ? '<span class="article-rec-badge" title="推荐">⭐ 推荐</span>' : '';
-      var spoilerBadge = a.spoiler ? '<span class="article-spoiler-badge" title="含剧透">⚠ 剧透</span>' : '';
-      var linkBtn = a.url ? '<a class="article-link-btn" href="' + escHtml(a.url) + '" target="_blank" rel="noopener" title="打开外链">🔗 去逛逛</a>' : '';
-      // 管理员显示编辑 + 删除按钮
-      var adminBtns = window._isAdmin === true
-        ? '<button class="inline-edit-btn" data-card-edit-article="' + a.id + '" title="编辑">✎</button>' +
-          '<button class="inline-delete-btn" data-card-delete-article="' + a.id + '" title="删除此文章">✕</button>'
-        : '';
-      return '<div class="article-card" data-article-id="' + a.id + '">' +
-        coverHtml +
-        '<div class="article-title" role="button" tabindex="0" aria-label="阅读文章：' + escHtml(a.title) + '">' + escHtml(a.title) + recBadge + spoilerBadge + '</div>' +
-        '<div class="article-meta">📅 ' + escHtml(a.date) + adminBtns + '</div>' +
-        '<div class="article-excerpt">' + escHtml(a.excerpt) + '</div>' +
-        '<div class="article-tags">' + a.tags.map(function(t) { return '<span class="tag purple">' + escHtml(t) + '</span>'; }).join('') + '</div>' +
-        linkBtn +
-      '</div>';
-    }).join('');
-  } else {
-    grid.classList.remove('active');
-    grid.style.display = 'none';
-    timeline.classList.add('active');
-    timeline.style.display = '';
-    if (filtered.length === 0) {
-      timeline.innerHTML = '<div class="empty-state"><div class="empty-state-icon">📝</div><div>' + (searchQuery ? '没有找到匹配的文章' : '暂无文章') + '</div></div>';
-      return;
-    }
-    var byYear = {};
-    filtered.forEach(function(a) {
-      var y = (a.date || '').slice(0, 4) || '未知';
-      if (!byYear[y]) byYear[y] = [];
-      byYear[y].push(a);
-    });
-    var years = Object.keys(byYear).sort(function(a, b) { return b - a; });
-    timeline.innerHTML = years.map(function(y) {
-      var items = byYear[y].map(function(a) {
-        var recBadge = a.recommended ? '<span class="article-rec-badge" title="推荐">⭐</span>' : '';
-        var spoilerBadge = a.spoiler ? '<span class="article-spoiler-badge" title="含剧透">⚠</span>' : '';
-        var adminBtns = window._isAdmin === true
-          ? '<button class="inline-edit-btn" data-card-edit-article="' + a.id + '" title="编辑">✎</button>' +
-            '<button class="inline-delete-btn" data-card-delete-article="' + a.id + '" title="删除此文章">✕</button>'
-          : '';
-        return '<div class="timeline-item" data-article-id="' + a.id + '">' +
-          '<div class="timeline-item-date">📅 ' + escHtml(a.date) + adminBtns + '</div>' +
-          '<div class="timeline-item-title" role="button" tabindex="0" aria-label="阅读文章：' + escHtml(a.title) + '">' + escHtml(a.title) + recBadge + spoilerBadge + '</div>' +
-          '<div class="timeline-item-excerpt">' + escHtml(a.excerpt) + '</div>' +
-          '<div class="timeline-item-tags">' + a.tags.map(function(t) { return '<span class="tag purple">' + escHtml(t) + '</span>'; }).join('') + '</div>' +
-        '</div>';
-      }).join('');
-      return '<div class="timeline-year">' + escHtml(y) + '</div>' + items;
-    }).join('');
+function saveButton(article) {
+  if (!article.public) return '';
+  const saved = bookmarks.has(String(article.id));
+  const action = saved ? '取消收藏' : '收藏文章';
+  return '<button type="button" class="save-article" aria-pressed="' + saved +
+    '" title="' + action + '" aria-label="' + action + ' ' + escHtml(article.title) + '">' +
+    '<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4z"/></svg></button>';
+}
+
+function renderArticleItem(a, timeline, lead) {
+  const id = escHtml(String(a.id));
+  const badge = a.recommended ? '<span class="article-pick">推荐</span>' : '';
+  const warning = a.spoiler ? '<span class="spoiler-note">含剧透</span>' : '';
+  const date = timeline ? a.date.slice(5) : a.date;
+  const time = readingTime(_articleMap[a.id]);
+  const admin = window._isAdmin === true
+    ? '<button class="inline-edit-btn" data-card-edit-article="' + id + '" title="编辑">✎</button>' +
+      '<button class="inline-delete-btn" data-card-delete-article="' + id + '" title="删除此文章">✕</button>'
+    : '';
+  const meta = '<div class="' + (timeline ? 'timeline-item-date' : 'article-meta') + '">' +
+    badge + (date ? '<time>' + escHtml(date) + '</time>' : '') +
+    (time ? '<span>' + time + '</span>' : '') + warning + admin + '</div>';
+  const title = '<div class="' + (timeline ? 'timeline-item-title' : 'article-title') +
+    '" role="button" tabindex="0" aria-label="阅读文章：' + escHtml(a.title) + '">' + escHtml(a.title) + '</div>';
+  const cover = !timeline && a.cover
+    ? '<img class="article-cover" src="' + escHtml(a.cover) + '" alt="" loading="lazy">' : '';
+  const tags = a.tags.map(tag => '<span>' + escHtml(tag) + '</span>').join('');
+  const external = a.url ? '<a class="article-link-btn" href="' + escHtml(a.url) +
+    '" target="_blank" rel="noopener noreferrer">原文 ↗</a>' : '';
+  const detail = timeline ? '' :
+    (a.excerpt && !lead ? '<div class="article-excerpt">' + escHtml(a.excerpt) + '</div>' : '') +
+    '<div class="article-tags">' + (lead ? '<span class="lead-read">阅读全文　→</span>' : tags) + external + '</div>';
+  return '<article class="' + (timeline ? 'timeline-item' : lead ? 'article-card article-lead' : 'article-card') +
+    '" data-article-id="' + id + '">' + cover + meta + title + detail + saveButton(a) + '</article>';
+}
+
+function renderArticles() {
+  const filtered = getFilteredArticles();
+  const grid = document.getElementById('articleGrid');
+  const timeline = ensureTimelineEl();
+  const byDate = articleView === 'timeline';
+  const target = byDate ? timeline : grid;
+  const other = byDate ? grid : timeline;
+  other.replaceChildren();
+  other.classList.remove('active');
+  other.style.display = 'none';
+  target.style.display = '';
+  target.classList.add('active');
+  document.getElementById('articleCount').textContent = filtered.length + ' 篇';
+  if (!filtered.length) {
+    const reset = searchQuery || activeFilter !== '全部';
+    const saved = articleView === 'saved';
+    const message = reset ? '没有匹配的文章' : saved ? '还没有收藏文章' : '暂无文章';
+    target.innerHTML = '<div class="empty-state">' + message +
+      (reset || saved ? '<button class="reset-articles" type="button">' +
+        (reset ? '清除筛选' : '浏览全部文章') + '</button>' : '') + '</div>';
+    return;
   }
+  if (!byDate) {
+    const feature = articleView === 'cards' && !searchQuery && activeFilter === '全部';
+    target.innerHTML = filtered.map((a, i) => renderArticleItem(a, false,
+      feature && i === 0 && a.recommended && !a.cover)).join('');
+    return;
+  }
+  // 数据已按发布日期倒序排列。
+  let previousYear;
+  timeline.innerHTML = filtered.map(a => {
+    const year = a.date.slice(0, 4) || '未知年份';
+    const heading = year === previousYear ? '' : '<h3 class="timeline-year">' + escHtml(year) + '</h3>';
+    previousYear = year;
+    return heading + renderArticleItem(a, true, false);
+  }).join('');
 }
 
 /**
@@ -505,6 +491,10 @@ function renderArticles() {
  */
 function renderFilters() {
   var bar = document.getElementById('filterBar');
+  const toggle = document.getElementById('tagToggle');
+  toggle.querySelector('span').textContent = activeFilter === '全部' ? '标签' : activeFilter;
+  toggle.title = activeFilter === '全部' ? '按标签筛选' : '当前标签 · ' + activeFilter;
+  toggle.classList.toggle('filtered', activeFilter !== '全部');
   const restoreFocus = bar.contains(document.activeElement);
   bar.replaceChildren(...allTags.map(tag => {
     const button = document.createElement('button');
@@ -532,7 +522,7 @@ function renderFilters() {
  *   也通过 window.setFilter 暴露给外部。
  */
 function setFilter(tag) {
-  activeFilter = tag;
+  activeFilter = allTags.includes(tag) ? tag : '全部';
   renderFilters();
   renderArticles();
 }
@@ -569,7 +559,27 @@ function bindSearchEvents() {
       searchQuery = this.value.trim();
       renderArticles();
     });
+    input.addEventListener('keydown', function(e) {
+      if (e.key !== 'Escape' || (!this.value && !e.isComposing)) return;
+      e.stopPropagation();
+      if (e.isComposing) return;
+      e.preventDefault();
+      this.value = searchQuery = '';
+      renderArticles();
+    });
   }
+  const tagToggle = document.getElementById('tagToggle');
+  const bar = document.getElementById('filterBar');
+  tagToggle.addEventListener('click', function() {
+    bar.hidden = !bar.hidden;
+    tagToggle.setAttribute('aria-expanded', String(!bar.hidden));
+  });
+  document.getElementById('sec-articles').addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape' || bar.hidden) return;
+    e.stopPropagation();
+    tagToggle.click();
+    tagToggle.focus();
+  });
   var toggle = document.getElementById('viewToggle');
   if (toggle) {
     toggle.addEventListener('click', function(e) {
@@ -649,6 +659,80 @@ function restoreMetaDefaults() {
 var _articleModalReturnFocus = null;
 var _openArticleId = null;
 
+const reader = document.querySelector('#articleModal .modal');
+const readerSave = document.getElementById('readerSave');
+const readerSize = document.getElementById('readerSize');
+const readerProgress = document.getElementById('readerProgress');
+const readerPercent = document.getElementById('readerPercent');
+const readerLabels = ['标准', '大号', '特大'];
+let fontIndex = 0;
+try {
+  const saved = Number(window.localStorage.getItem('readerFontIndex'));
+  if (readerLabels[saved]) fontIndex = saved;
+} catch { /* 使用标准字号 */ }
+
+function syncReaderSize() {
+  reader.dataset.size = String(fontIndex);
+  const label = '切换正文字号，当前为' + readerLabels[fontIndex];
+  readerSize.setAttribute('aria-label', label);
+  readerSize.title = label;
+}
+
+function syncReadingProgress() {
+  if (reader.closest('.hidden')) return;
+  const distance = reader.scrollHeight - reader.clientHeight;
+  const percent = distance > 0 ? Math.max(0, Math.min(100, Math.round(reader.scrollTop / distance * 100))) : 0;
+  const label = distance > 0 ? percent + '%' : '';
+  if (readerPercent.textContent === label) return;
+  readerProgress.style.width = percent + '%';
+  readerPercent.textContent = label;
+}
+
+syncReaderSize();
+reader.addEventListener('scroll', syncReadingProgress, { passive: true });
+reader.addEventListener('load', syncReadingProgress, true);
+window.addEventListener('resize', syncReadingProgress);
+readerSize.addEventListener('click', function() {
+  const fraction = reader.scrollTop / Math.max(1, reader.scrollHeight - reader.clientHeight);
+  fontIndex = (fontIndex + 1) % readerLabels.length;
+  window.safeSetItem?.('readerFontIndex', String(fontIndex));
+  syncReaderSize();
+  reader.scrollTop = fraction * (reader.scrollHeight - reader.clientHeight);
+  syncReadingProgress();
+});
+
+function syncSaved(button, saved, title = '') {
+  const action = saved ? '取消收藏' : '收藏文章';
+  button.setAttribute('aria-pressed', String(saved));
+  button.setAttribute('aria-label', title ? action + ' ' + title : action);
+  button.title = action;
+}
+
+function toggleBookmark(id) {
+  const article = _articleMap[id];
+  if (article?.public !== true) return;
+  const key = String(id);
+  const saved = !bookmarks.has(key);
+  if (saved) bookmarks.add(key);
+  else bookmarks.delete(key);
+  try {
+    window.localStorage.setItem('articleBookmarks', JSON.stringify([...bookmarks]));
+  } catch { showToast('浏览器未能保存收藏，此次更改仅在当前页面有效', 'warn'); }
+  if (_openArticleId !== null) syncSaved(readerSave, saved);
+  const row = [...document.querySelectorAll('#sec-articles [data-article-id]')].find(el => el.dataset.articleId === key);
+  if (articleView === 'saved') {
+    const restore = row?.contains(document.activeElement);
+    if (row?.contains(_articleModalReturnFocus)) {
+      _articleModalReturnFocus = document.querySelector('#viewToggle .active');
+    }
+    renderArticles();
+    if (restore) document.querySelector('#viewToggle .active')?.focus({ preventScroll: true });
+  } else if (row?.querySelector('.save-article')) {
+    syncSaved(row.querySelector('.save-article'), saved, article.title);
+  }
+}
+readerSave.addEventListener('click', () => toggleBookmark(_openArticleId));
+
 function safeReadingUrl(raw) {
   try {
     var url = new URL(raw);
@@ -685,9 +769,13 @@ function showReadingModal(trigger, articleId = null) {
   _articleModalReturnFocus = trigger && trigger.isConnected ? trigger :
     (active && active !== document.body && !modal.contains(active) ? active : null);
   _openArticleId = articleId;
+  document.getElementById('readerSection').textContent = articleId === null ? '资讯' : '文章';
+  readerSave.hidden = articleId === null || _articleMap[articleId]?.public !== true;
+  syncSaved(readerSave, !readerSave.hidden && bookmarks.has(String(articleId)));
   syncArticleModalDeleteButton();
   modal.classList.remove('hidden');
   modal.querySelector('.modal').scrollTop = 0;
+  syncReadingProgress();
   var close = document.getElementById('btnArticleModalClose');
   close.setAttribute('aria-label', articleId === null ? '关闭资讯详情' : '关闭文章');
   close.focus({ preventScroll: true });
@@ -752,10 +840,11 @@ function openArticleDetail(id, trigger) {
   document.getElementById('articleModalMeta').textContent = [
     (a.created_at || a.date || '').slice(0, 10),
     a.revised && '修订于 ' + a.revised,
+    readingTime(a),
     a.recommended && '推荐', a.spoiler && '含剧透'
   ].filter(Boolean).join(' · ');
 
-  var tagsHtml = (a.tags || []).map(function(t) {
+  var tagsHtml = (Array.isArray(a.tags) ? a.tags : []).map(function(t) {
     return '<span class="tag purple">' + escHtml(t) + '</span>';
   }).join(' ');
   document.getElementById('articleModalTags').innerHTML = tagsHtml;
@@ -782,7 +871,7 @@ function openArticleDetail(id, trigger) {
       spoilerWarn = document.createElement('div');
       spoilerWarn.id = 'articleModalSpoilerWarn';
       spoilerWarn.className = 'spoiler-warn';
-      spoilerWarn.textContent = '⚠ 本文含有剧透内容，未通关相关作品请谨慎阅读';
+      spoilerWarn.textContent = '本文含有剧透，未通关的朋友请谨慎阅读。';
       var contentEl = document.getElementById('articleModalContent');
       contentEl.parentNode.insertBefore(spoilerWarn, contentEl);
     }
@@ -855,7 +944,7 @@ document.getElementById('articleModal').addEventListener('click', function(e) {
 
 document.getElementById('articleModal').addEventListener('keydown', function(e) {
   if (e.key !== 'Tab') return;
-  var controls = this.querySelectorAll('button:not(:disabled), a[href]');
+  var controls = this.querySelectorAll('button:not(:disabled):not([hidden]), a[href]');
   var first = controls[0];
   var last = controls[controls.length - 1];
   if (document.activeElement === (e.shiftKey ? first : last)) {
@@ -901,6 +990,25 @@ function bindArticleDelegation() {
     });
     secArticles.addEventListener('click', async function(e) {
       if (e.target.closest('.article-link-btn, .modal-link-btn')) return;
+      if (e.target.closest('.save-article')) {
+        e.stopPropagation();
+        toggleBookmark(e.target.closest('[data-article-id]').dataset.articleId);
+        return;
+      }
+      if (e.target.closest('.reset-articles')) {
+        e.stopPropagation();
+        if (!searchQuery && activeFilter === '全部') {
+          const all = document.querySelector('#viewToggle [data-view="cards"]');
+          all.click();
+          all.focus();
+        } else {
+          const input = document.getElementById('articleSearch');
+          input.value = searchQuery = '';
+          setFilter('全部');
+          input.focus();
+        }
+        return;
+      }
       // 管理员编辑按钮 → 切换到管理面板并打开编辑器
       var editCardBtn = e.target.closest('[data-card-edit-article]');
       if (editCardBtn) {
@@ -931,6 +1039,9 @@ function bindArticleDelegation() {
       if (filterTag) {
         e.stopPropagation();  // setFilter → renderFilters 重建 DOM 会导致原始元素脱离文档树，nav.js 的 closest('.content-panel') 返回 null 从而误关面板
         setFilter(filterTag.getAttribute('data-filter'));
+        const toggle = document.getElementById('tagToggle');
+        if (!document.getElementById('filterBar').hidden) toggle.click();
+        toggle.focus({ preventScroll: true });
         return;
       }
     });

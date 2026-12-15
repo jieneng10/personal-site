@@ -13,6 +13,7 @@ let automaticItems = [];
 let newsData = [];
 let failed = false;
 let waitingForClient = false;
+let selectedSource = '';
 
 async function fetchManual() {
   waitingForClient = !sb;
@@ -65,10 +66,17 @@ function mergeNews(manual, automatic) {
     if (titles.has(key) || (detail && urls.has(link))) return;
     titles.add(key);
     if (detail) urls.add(link);
+    const source = cleanText(row.source);
+    const score = !fromCloud && source === 'AniList' && title.match(/ ⭐(\d+%)$/);
+    // 番剧数据可能只有开播年月，采集脚本会补齐日期。
+    let dateLabel = '';
+    if (!fromCloud && source === 'Bilibili') dateLabel = '采集 ';
+    if (!fromCloud && ['AniList', 'MyAnimeList'].includes(source)) dateLabel = '开播参考 ';
     items.push({
       id: fromCloud && Number.isSafeInteger(row.id) && row.id > 0 ? row.id : null,
-      title, url, summary: cleanText(row.summary).replace(/^[|/]\s*/, '').replace(/^-$/, ''), content: cleanText(row.content),
-      source: cleanText(row.source), date: cleanText(fromCloud ? row.news_date : row.date).slice(0, 10),
+      title: score ? title.slice(0, -score[0].length) : title, score: score ? score[1] : '',
+      url, summary: cleanText(row.summary).replace(/^[|/]\s*/, '').replace(/^-$/, ''), content: cleanText(row.content),
+      source, dateLabel, date: cleanText(fromCloud ? row.news_date : row.date).slice(0, 10),
       pinned: row.pinned === true, heat: Number(row.heat) || 0,
     });
   }
@@ -82,29 +90,131 @@ function translate(key, fallback) {
   return message === key ? fallback : message;
 }
 
+function syncStatus(state, text) {
+  const status = document.getElementById('newsSyncStatus');
+  if (!status) return;
+  status.dataset.state = state;
+  status.textContent = text;
+}
+
+function initNewsTools() {
+  const list = document.getElementById('newsList');
+  list.insertAdjacentHTML('beforebegin',
+    '<div class="news-tools">' +
+      '<input type="search" id="newsSearch" class="news-search" placeholder="搜索资讯或来源" aria-label="搜索资讯或来源" aria-controls="newsList">' +
+      '<div class="news-filters" role="group" aria-label="按来源筛选" hidden></div>' +
+      '<span id="newsSyncStatus" class="news-sync" role="status"></span>' +
+    '</div>');
+  const search = document.getElementById('newsSearch');
+  function filter() {
+    if (!newsData.length) return;
+    renderNewsPanel();
+    list.scrollTop = 0;
+  }
+  search.addEventListener('input', filter);
+  search.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || (!search.value && !event.isComposing)) return;
+    event.stopPropagation();
+    if (event.isComposing) return;
+    event.preventDefault();
+    search.value = '';
+    filter();
+  });
+  document.querySelector('#newsSidebar .news-filters').addEventListener('click', event => {
+    const button = event.target.closest('.news-filter');
+    if (!button || button.dataset.source === selectedSource) return;
+    selectedSource = button.dataset.source;
+    filter();
+  });
+  list.addEventListener('click', event => {
+    if (!event.target.closest('.news-reset')) return;
+    event.stopPropagation();
+    selectedSource = '';
+    search.value = '';
+    filter();
+    search.focus({ preventScroll: true });
+  });
+}
+
+function updateSources(items) {
+  newsData = items;
+  const group = document.querySelector('#newsSidebar .news-filters');
+  if (!group) return;
+  const sources = [...new Set(items.map(item => item.source || '其他'))];
+  if (sources.length < 2 || !sources.includes(selectedSource)) selectedSource = '';
+  const previous = group.contains(document.activeElement) ? document.activeElement.dataset.source : undefined;
+  group.hidden = sources.length < 2;
+  group.replaceChildren(...['', ...sources].map(source => {
+    const button = document.createElement('button');
+    button.className = 'news-filter';
+    button.type = 'button';
+    button.dataset.source = source;
+    button.textContent = source || '全部';
+    button.setAttribute('aria-controls', 'newsList');
+    return button;
+  }));
+  renderNewsPanel();
+  if (previous !== undefined) {
+    const next = group.hidden ? document.getElementById('newsSearch') :
+      [...group.children].find(button => button.dataset.source === previous) || group.firstElementChild;
+    next.focus({ preventScroll: true });
+  }
+}
+
+function normalize(text) {
+  return text.normalize('NFKC').trim().toLowerCase();
+}
+
 function renderNewsPanel() {
   const list = document.getElementById('newsList');
   if (!list) return;
+  const search = document.getElementById('newsSearch');
+  const terms = normalize(search.value).split(/\s+/).filter(Boolean);
+  document.querySelectorAll('#newsSidebar .news-filter').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.source === selectedSource));
+  });
+  // 保留合并列表的下标，避免筛选后打开了相同位置的另一篇资讯。
+  const matches = [];
+  newsData.forEach((item, index) => {
+    if (selectedSource && selectedSource !== (item.source || '其他')) return;
+    if (terms.length) {
+      const text = normalize([item.title, item.summary, item.content, item.source, item.date].join(' '));
+      if (!terms.every(term => text.includes(term))) return;
+    }
+    matches.push(index);
+  });
   const header = document.getElementById('newsHeaderDate');
-  if (header) header.textContent = '二次元资讯' + (newsData.length ? ' · ' + newsData.length + ' 条' : '');
+  if (header) header.textContent = '二次元资讯' + (newsData.length ? ' · ' + matches.length + ' 条' : '');
   if (!newsData.length) {
     list.innerHTML = '<div class="news-empty" role="status">' +
       (failed ? '暂时无法加载资讯，请稍后刷新。' : '暂无资讯，稍后再来看看吧。') + '</div>';
     return;
   }
+  if (!matches.length) {
+    list.innerHTML = '<div class="news-empty" role="status">没有匹配的资讯' +
+      '<button type="button" class="news-reset">清除筛选</button></div>';
+    return;
+  }
 
   const active = document.activeElement;
   const activeTitle = list.contains(active) ? active.closest('.news-card')?.querySelector('.news-card-open')?.textContent : null;
-  list.innerHTML = newsData.map((item, idx) => {
+  list.innerHTML = matches.map(idx => {
+    const item = newsData[idx];
     const source = item.source ? '<span class="news-source-tag">' + escHtml(item.source) + '</span>' : '';
-    const pinned = item.pinned ? ' <span class="news-pin-badge">📌置顶</span>' : '';
-    const heat = item.heat >= 50 ? ' <span class="news-heat-badge">🔥热门</span>' : '';
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(item.date)
+      ? '<span>' + item.dateLabel + '<time>' + item.date + '</time></span>' : '';
+    let badge = '';
+    if (item.pinned) badge = '<span class="news-pin-badge">置顶</span>';
+    else if (item.score) badge = '<span class="news-score">评分 ' + item.score + '</span>';
+    else if (item.heat >= 80) badge = '<span class="news-heat-badge">热门</span>';
     const remove = window._isAdmin === true && item.id
       ? '<button type="button" class="inline-delete-btn news-card-del-btn" data-card-delete-news="' + item.id +
         '" aria-label="删除此资讯" title="删除此资讯">✕</button>' : '';
+    const meta = source + date + badge + remove;
     return '<div class="news-card" data-news-idx="' + idx + '">' +
+      (meta ? '<div class="news-card-meta">' + meta + '</div>' : '') +
       '<div class="news-card-title"><button type="button" class="news-card-open">' + escHtml(item.title) +
-      '</button>' + source + pinned + heat + remove + '</div>' +
+      '</button></div>' +
       (item.summary ? '<div class="news-card-summary">' + escHtml(item.summary) + '</div>' : '') +
       (item.url ? '<a class="news-card-link" href="' + escHtml(item.url) +
         '" target="_blank" rel="noopener noreferrer">查看来源 →</a>' : '') +
@@ -125,12 +235,13 @@ async function loadNews(force, notify) {
     button.disabled = true;
   }
   list?.setAttribute('aria-busy', 'true');
+  syncStatus('loading', force ? '正在刷新…' : '正在加载…');
   try {
     // 首批内容到达后即可阅读，慢来源不能挡住已经返回的列表。
     function preview(rows, fromCloud) {
       if (requestId === current && !newsData.length && rows.length) {
-        newsData = fromCloud ? mergeNews(rows, []) : mergeNews([], rows);
-        if (newsData.length) renderNewsPanel();
+        const first = fromCloud ? mergeNews(rows, []) : mergeNews([], rows);
+        if (first.length) updateSources(first);
       }
       return rows;
     }
@@ -144,19 +255,21 @@ async function loadNews(force, notify) {
     failed = manual.status === 'rejected' || automatic.status === 'rejected';
     const updated = mergeNews(manualItems, automaticItems);
     if (!updated.length || JSON.stringify(updated) !== JSON.stringify(newsData)) {
-      newsData = updated;
-      renderNewsPanel();
+      updateSources(updated);
     }
-    if (notify) {
-      if (automatic.status === 'fulfilled' && (manual.status === 'rejected' || waitingForClient)) {
-        showToast(translate('news.automaticOnly', '自动资讯已刷新，云端资讯暂时无法更新'), 'warn');
-      } else if (automatic.status === 'rejected' && manual.status === 'fulfilled' && manualItems.length) {
-        showToast(translate('news.manualOnly', '云端资讯已刷新，自动资讯刷新失败'), 'warn');
-      } else if (failed) {
-        showToast(translate('news.refreshFailed', '刷新失败，请稍后重试'), 'warn');
-      } else {
-        showToast(translate('news.updated', '资讯已更新'), 'success');
-      }
+    const manualUnavailable = manual.status === 'rejected' || waitingForClient;
+    if (automatic.status === 'rejected' && (manualUnavailable || !manualItems.length)) {
+      syncStatus('error', updated.length ? '刷新失败，已保留原列表' : '资讯加载失败');
+      if (notify) showToast(translate('news.refreshFailed', '刷新失败，请稍后重试'), 'warn');
+    } else if (automatic.status === 'rejected') {
+      syncStatus('partial', '自动资讯暂未更新');
+      if (notify) showToast(translate('news.manualOnly', '云端资讯已刷新，自动资讯刷新失败'), 'warn');
+    } else if (manualUnavailable) {
+      syncStatus('partial', '云端资讯暂未更新');
+      if (notify) showToast(translate('news.automaticOnly', '自动资讯已刷新，云端资讯暂时无法更新'), 'warn');
+    } else {
+      syncStatus('ready', force ? '已刷新' : '已加载');
+      if (notify) showToast(translate('news.updated', '资讯已更新'), 'success');
     }
   } finally {
     if (current === requestId) {
@@ -205,7 +318,8 @@ function openNewsDetail(item, trigger) {
   if (!item) return;
   document.getElementById('articleModalTitle').textContent = item.title;
   document.getElementById('articleModalMeta').textContent =
-    [item.source || '二次元资讯', item.date].filter(Boolean).join(' · ');
+    [item.source || '二次元资讯', item.date && item.dateLabel + item.date, item.score && '评分 ' + item.score]
+      .filter(Boolean).join(' · ');
   document.getElementById('articleModalTags').replaceChildren();
   for (const id of ['articleModalCover', 'articleModalSpoilerWarn']) {
     const element = document.getElementById(id);
@@ -278,13 +392,18 @@ function initAnimeNews() {
   if (initialized || !panel) return;
   initialized = true;
   if (!panelOpen) panel.setAttribute('inert', '');
+  initNewsTools();
   const trigger = document.getElementById('btnNewsToggle');
   trigger?.setAttribute('aria-expanded', String(panelOpen));
   trigger?.addEventListener('click', toggleNewsPanel);
   document.getElementById('btnCloseNews')?.addEventListener('click', closeNewsPanel);
   document.getElementById('btnNewsRefresh')?.addEventListener('click', refreshNews);
   const header = document.getElementById('newsHeaderDate');
-  if (header) header.textContent = '二次元资讯';
+  if (header) {
+    header.textContent = '二次元资讯';
+    header.setAttribute('aria-live', 'polite');
+    header.setAttribute('aria-atomic', 'true');
+  }
   document.getElementById('newsList')?.addEventListener('click', event => {
     if (event.target.closest('.news-card-link')) return;
     const remove = event.target.closest('[data-card-delete-news]');
