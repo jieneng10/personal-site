@@ -23,7 +23,7 @@ function createWorker(fetchImpl = vi.fn(), scope = production, userAgent = 'Chro
       addEventListener: (name, handler) => { handlers[name] = handler; },
       skipWaiting: vi.fn(),
     },
-    caches, fetch: fetchImpl, Headers, Request, Response, URL, console,
+    caches, fetch: fetchImpl, Headers, Request, Response, URL, console, AbortController, AbortSignal, setTimeout, clearTimeout,
   });
   async function dispatch(path, options, destination = '') {
     const pending = [];
@@ -42,6 +42,42 @@ function createWorker(fetchImpl = vi.fn(), scope = production, userAgent = 'Chro
 }
 
 describe('service worker', () => {
+  it('retries only a stalled audio segment, never a cancelled request or a slow response body', async () => {
+    vi.useFakeTimers();
+    try {
+      const get = vi.fn().mockImplementationOnce((_, { signal }) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+      })).mockResolvedValueOnce(new Response('retried', { status: 206 }));
+      const { dispatch } = createWorker(get);
+      const path = 'static/bgm/stream/snow.mp3';
+      const headers = { range: 'bytes=262144-' };
+      const pending = dispatch(path, { headers }, 'audio');
+      await vi.advanceTimersByTimeAsync(9001);
+      expect(await (await pending).text()).toBe('retried');
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(get.mock.calls[1][0].headers.get('range')).toBe('bytes=262144-524287');
+      expect(get.mock.calls[1][1].cache).toBe('reload');
+      const controller = new AbortController();
+      get.mockImplementationOnce((_, { signal }) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+      }));
+      const cancelled = dispatch(path, { headers, signal: controller.signal }, 'audio');
+      await vi.advanceTimersByTimeAsync(1);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(9001);
+      expect((await cancelled).status).toBe(503);
+      expect(get).toHaveBeenCalledTimes(3);
+      get.mockResolvedValueOnce(new Response('data', { status: 206 }));
+      const response = await dispatch(path, { headers }, 'audio');
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(get.mock.calls[3][1].signal.aborted).toBe(false);
+      expect(await response.text()).toBe('data');
+      expect(get).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['static/bgm/desir.mp3', 512 * 1024],
     ['static/bgm/stream/desir.mp3', 256 * 1024],

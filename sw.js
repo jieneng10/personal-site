@@ -116,6 +116,22 @@ async function savePart(cache, part, response) {
   await cache.put(part.key, new Response(data, { headers: headers }));
 }
 
+// 仅在等待音频分段的响应头时计时。收到响应即撤销计时器，慢速下载不会被截断。
+async function fetchSegment(request) {
+  if (!AbortSignal.any) return fetch(request);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([request.signal, controller.signal]);
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    return await fetch(request, { signal });
+  } catch (error) {
+    if (!controller.signal.aborted || request.signal.aborted) throw error;
+    return fetch(request, { cache: 'reload' });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 self.addEventListener('install', function(event) {
   event.waitUntil((async function() {
     var cache = await caches.open(CACHE_CORE);
@@ -159,8 +175,8 @@ self.addEventListener('fetch', function(event) {
   // 内置壁纸随媒体缓存版本更新。命中时不再与音乐争用网络。
   var wallpaper = request.url.includes('/static/wallpapers/') &&
     !request.headers.has('range') && request.cache !== 'reload' && request.cache !== 'no-cache';
-  var fresh = (wallpaper || part ? cached.then(hit => hit ? null : fetch(outgoing)) :
-    fetch(outgoing)).catch(() => null);
+  const download = () => outgoing !== request ? fetchSegment(outgoing) : fetch(outgoing);
+  var fresh = (wallpaper || part ? cached.then(hit => hit ? null : download()) : download()).catch(() => null);
   // 后台写入由 waitUntil 保活，配额不足不影响本次请求。分段音频不能替换完整文件。
   event.waitUntil(fresh.then(response => {
     if (!response || response.redirected ||

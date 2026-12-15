@@ -7,6 +7,13 @@
 
 import { test, expect } from '@playwright/test';
 
+// 本组检查访客路径和本地公开数据，第三方脚本或字体超时不应挡住这些用例。
+test.beforeEach(async ({ page, baseURL }) => {
+  const origin = new URL(baseURL).origin;
+  await page.route('**/*', route => new URL(route.request().url()).origin === origin
+    ? route.continue() : route.abort());
+});
+
 // ═══════════════════════════════════════════════════════════
 // 流程 1：首页加载 — 所有核心元素就绪
 // ═══════════════════════════════════════════════════════════
@@ -231,7 +238,6 @@ test('访客不能进入管理页或读取本地私有草稿', async ({ page }) 
 });
 
 test('安装离线缓存后可以直接打开资讯和文章链接', async ({ page }) => {
-  await page.route(/^https:/, route => route.abort());
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await expect.poll(() => page.evaluate(async () => {
     const registration = await navigator.serviceWorker.getRegistration();
