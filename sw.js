@@ -152,6 +152,8 @@ self.addEventListener('activate', function(event) {
   })());
 });
 
+// 预取到一半就切歌时，先等同一首的首段写入，再按正常流程读缓存、校验或重试。
+const pendingPreviews = new Map();
 self.addEventListener('fetch', function(event) {
   var request = event.request;
   // 仅对首页的已知路由共用页面缓存，带登录参数或其他片段的 URL 不进入缓存。
@@ -166,8 +168,16 @@ self.addEventListener('fetch', function(event) {
   var media = mediaPath.test(request.url);
   var outgoing = audioRequest(request);
   var part = audioPart(request, outgoing);
+  const pending = part && pendingPreviews.get(part.key);
   var cache = caches.open(media ? CACHE_MEDIA : CACHE_CORE).catch(() => null);
   var cached = cache.then(async store => {
+    if (pending) {
+      // 低优先级预取失去响应时，最多等待 8 秒再交给正常点播请求。
+      let timer;
+      const limit = new Promise(resolve => { timer = setTimeout(resolve, 8000); });
+      await Promise.race([pending, limit]);
+      clearTimeout(timer);
+    }
     var hit = await store?.match(part ? part.key : request);
     if (!part || !hit) return hit;
     if (validPart(hit, part, request)) return new Response(hit.body, { status: 206, headers: hit.headers });
@@ -178,7 +188,7 @@ self.addEventListener('fetch', function(event) {
   const download = () => outgoing !== request ? fetchSegment(outgoing) : fetch(outgoing);
   var fresh = (wallpaper || part ? cached.then(hit => hit ? null : download()) : download()).catch(() => null);
   // 后台写入由 waitUntil 保活，配额不足不影响本次请求。分段音频不能替换完整文件。
-  event.waitUntil(fresh.then(response => {
+  const saved = fresh.then(response => {
     if (!response || response.redirected ||
         /\b(?:no-store|private)\b/i.test(response.headers.get('cache-control') || '')) return;
     if (part && response.status === 206 && validPart(response, part, request) &&
@@ -189,7 +199,12 @@ self.addEventListener('fetch', function(event) {
     if (response.status !== 200) return;
     var copy = response.clone();
     return cache.then(store => store?.put(request, copy));
-  }).catch(() => console.warn('[sw] cache update failed')));
+  }).catch(() => console.warn('[sw] cache update failed'));
+  if (part && outgoing === request && !pending) {
+    pendingPreviews.set(part.key, saved);
+    saved.finally(() => pendingPreviews.delete(part.key));
+  }
+  event.waitUntil(saved);
 
   event.respondWith((async function() {
     // 页面、数据和音乐先取网络，脚本及样式优先返回缓存并后台更新。

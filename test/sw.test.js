@@ -152,6 +152,30 @@ describe('service worker', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  it('shares an in-flight preview with an immediate track change and recovers from a failed preview', async () => {
+    const path = 'static/bgm/lite/snow.m4a';
+    for (const fail of [false, true]) {
+      const preview = Promise.withResolvers();
+      const segment = () => new Response('test', {
+        status: 206, headers: { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' },
+      });
+      const get = vi.fn().mockReturnValueOnce(preview.promise).mockImplementation(async () => segment());
+      const { dispatch, cache } = createWorker(get);
+      const stored = new Map();
+      cache.put.mockImplementation(async (key, value) => stored.set(key, value));
+      cache.match.mockImplementation(async key => stored.get(key)?.clone());
+      const loading = dispatch(path, { headers: { range: 'bytes=0-262143' } });
+      const playing = dispatch(path, { headers: { range: 'bytes=0-' } }, 'audio');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(get).toHaveBeenCalledTimes(1);
+      if (fail) preview.reject(new Error('network'));
+      else preview.resolve(segment());
+      await loading;
+      expect(await (await playing).text()).toBe('test');
+      expect(get).toHaveBeenCalledTimes(fail ? 2 : 1);
+    }
+  });
+
   it('serves a visited wallpaper without another download, but honors explicit reloads', async () => {
     const get = vi.fn().mockResolvedValue(new Response('new'));
     const { dispatch, cache } = createWorker(get);
