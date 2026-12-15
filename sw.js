@@ -1,5 +1,5 @@
 /** 只缓存当前站点清单中的公开资源。构建时替换缓存版本及清单。 */
-var CACHE_CORE = 'ps-core-v21';
+var CACHE_CORE = 'ps-core-v22';
 var CACHE_MEDIA = 'ps-media-v16';
 
 var ASSETS = [
@@ -16,6 +16,7 @@ var ASSETS = [
   '/personal-site/css/responsive.css',
   '/personal-site/css/visual-refresh.css',
   '/personal-site/css/library.css',
+  '/personal-site/js/offline.js',
   '/personal-site/js/shared.js',
   '/personal-site/js/supabase.js',
   '/personal-site/js/marked.min.js',
@@ -85,7 +86,10 @@ function audioRequest(request) {
 
 // 每个完整下载的分段单独保存。拖动产生的任意偏移不写入，避免同一首歌反复占用空间。
 function audioPart(request, outgoing) {
-  if (outgoing === request || request.cache === 'reload' || request.cache === 'no-cache') return null;
+  // 歌曲播放稳定后，播放器只预取下一首的首段，和实际播放复用同一缓存键。
+  var preview = request.destination === '' && request.headers.get('range') === 'bytes=0-262143' &&
+    /\/static\/bgm\/(?:stream\/[^/]+\.mp3|lite\/[^/]+\.m4a)$/.test(request.url);
+  if ((!preview && outgoing === request) || request.cache === 'reload' || request.cache === 'no-cache') return null;
   var range = /^bytes=(\d+)-(\d+)$/.exec(outgoing.headers.get('range'));
   if (!range) return null;
   var start = Number(range[1]), end = Number(range[2]);

@@ -101,6 +101,21 @@ describe('service worker', () => {
     expect(cache.put).not.toHaveBeenCalled();
   });
 
+  it('uses a bounded next-track preview for playback without another download', async () => {
+    const get = vi.fn().mockResolvedValue(new Response(new Uint8Array(262144), {
+      status: 206, headers: { 'Content-Range': 'bytes 0-262143/3470000', 'Content-Length': '262144' },
+    }));
+    const path = 'static/bgm/stream/snow.mp3';
+    const { dispatch, cache } = createWorker(get);
+    await dispatch(path, { headers: { range: 'bytes=0-262143' } });
+    const [key, item] = cache.put.mock.calls[0];
+    expect(key).toBe(production + path + '?audio-part=0-262143');
+    cache.match.mockImplementation(async k => k === key ? item.clone() : undefined);
+    const result = await dispatch(path, { headers: { range: 'bytes=0-' } }, 'audio');
+    expect(result.status).toBe(206);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
   it('serves a visited wallpaper without another download, but honors explicit reloads', async () => {
     const get = vi.fn().mockResolvedValue(new Response('new'));
     const { dispatch, cache } = createWorker(get);
@@ -133,6 +148,7 @@ describe('service worker', () => {
     expect(assets).toContain(scope);
     expect(assets).toContain(scope + 'index.html');
     expect(assets).toContain(scope + 'js/home.js');
+    expect(assets).toContain(scope + 'js/offline.js');
     expect(assets).toContain(scope + 'css/library.css');
     expect(assets).toContain(scope + entry);
     expect(index).toContain('rel="modulepreload" href="' + entry + '"');

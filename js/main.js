@@ -164,7 +164,3 @@ window.addEventListener('pagehide', () => {
   if (window.currentTrackIdx >= 0) window.safeSetItem('bgmTrackIdx', window.currentTrackIdx);
   window.safeSetItem('bgmVolume', window.bgmAudio.volume);
 });
-
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').catch(error => console.warn('[site] 离线缓存不可用', error));
-}

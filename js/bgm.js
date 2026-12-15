@@ -74,6 +74,7 @@ if (!['original', 'stream', 'lite'].includes(musicQuality)) musicQuality = 'auto
 var unavailableStreams = new Set();
 var preferLite = false;
 var bufferingTimer;
+var preparedNext = '';
 
 var bgmAudio = new Audio();
 bgmAudio.loop = localStorage.getItem('bgmRepeat') === 'one';
@@ -901,6 +902,23 @@ function formatTime(seconds) {
   return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
 }
 
+// 当前歌曲已经有足够余量时才为下一首准备 256 KiB，不抢首播和拖动的带宽。
+function prepareNextSegment(position, ahead) {
+  if (position < 5 || ahead < 24 || bgmAudio.paused || bgmAudio.seeking || bgmAudio.loop || bgmAudio.readyState < 3 ||
+      !navigator.serviceWorker?.controller || navigator.connection?.saveData ||
+      /2g|3g/.test(navigator.connection?.effectiveType) ||
+      !/\b(?:Chrome|HeadlessChrome|Chromium)\//.test(navigator.userAgent)) return;
+  const next = playlistTracks[(currentTrackIdx + 1) % playlistTracks.length];
+  if (!next?.isDefault || next === selectedTrack || musicQuality === 'original') return;
+  const src = trackSource(next);
+  if (src === preparedNext || !/\/bgm\/(?:lite|stream)\//.test(src)) return;
+  preparedNext = src;
+  fetch(src, {
+    headers: { Range: 'bytes=0-262143' }, priority: 'low', signal: AbortSignal.timeout?.(18000),
+  }).then(response => response.status === 206 ? response.arrayBuffer() : response.body?.cancel())
+    .catch(() => { /* 预取失败时仍可正常点播 */ });
+}
+
 function syncProgress() {
   var duration = durationSeconds();
   var position = duration ? Math.min(bgmAudio.currentTime, duration) : 0;
@@ -914,6 +932,7 @@ function syncProgress() {
       break;
     }
   }
+  prepareNextSegment(position, end - position);
   for (const view of playerViews) {
     var current = view.preview ?? position;
     var label = formatTime(current), total = formatTime(duration);
