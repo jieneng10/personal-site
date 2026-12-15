@@ -30,16 +30,24 @@ async function fetchManual() {
   return data;
 }
 
-async function fetchAutomatic(force) {
-  // 显式刷新时让 SW 返回真实网络状态，离线旧副本仅用于首次打开。
-  const res = await fetch('data/anime-news.json', {
-    cache: force ? 'reload' : 'no-cache',
-    signal: AbortSignal.timeout?.(10000),
-  });
+async function requestAutomatic(cache, timeout) {
+  const res = await fetch('data/anime-news.json', { cache, signal: AbortSignal.timeout?.(timeout) });
   if (!res.ok) throw new Error('自动资讯加载失败');
   const data = await res.json();
   if (!Array.isArray(data)) throw new Error('资讯格式错误');
   return data;
+}
+
+async function fetchAutomatic(force) {
+  // 显式刷新时让 SW 返回真实网络状态，离线旧副本仅用于首次打开。
+  if (!force) return requestAutomatic('no-cache', 10000);
+  try {
+    return await requestAutomatic('reload', 8000);
+  } catch (error) {
+    // 仅超时才再试一次。绕开原先未响应的缓存请求，不把离线副本当作更新。
+    if (error.name !== 'TimeoutError' || window.navigator.onLine === false) throw error;
+    return requestAutomatic('no-store', 10000);
+  }
 }
 
 const manualCache = createCache(fetchManual, HOUR);

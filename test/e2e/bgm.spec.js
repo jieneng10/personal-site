@@ -92,6 +92,28 @@ test('实测本站资源加载缓慢时优先省流，手选音质优先于自�
   await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/stream/snow.mp3') && bgmAudio.currentTime > 0);
 });
 
+test('首次访问响应慢时直接使用省流版，缓存命中和外站耗时不计入判断', async ({ page }) => {
+  await page.route(/^https:/, route => route.abort());
+  await page.goto('/index.html');
+  test.skip(!await page.evaluate(() => bgmAudio.canPlayType('audio/mp4; codecs="mp4a.40.2"')), '浏览器不支持 AAC');
+  await page.evaluate(() => {
+    const slow = { duration: 5000, encodedBodySize: 20000, transferSize: 20000 };
+    const base = new URL('js/', document.baseURI).href;
+    window.pageTransfer = { transferSize: 0, startTime: 0, responseStart: 3300 };
+    performance.getEntriesByType = type => type === 'navigation' ? [window.pageTransfer] : [
+      { ...slow, name: 'https://elsewhere.example/js/other.js' },
+      { ...slow, name: base + 'main.js' },
+      { ...slow, name: base + 'bgm.js', transferSize: 0 },
+    ];
+  });
+  await page.locator('#bgmPlay').click();
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/stream/desir.mp3') && bgmAudio.currentTime > 0);
+  await page.evaluate(() => { window.pageTransfer.transferSize = 10000; });
+  await page.locator('#bgmNext').click();
+  await page.waitForFunction(() => bgmAudio.currentSrc.endsWith('/lite/snow.m4a') && bgmAudio.currentTime > 0);
+  await expect(page.locator('#bgmQuality')).toHaveValue('auto');
+});
+
 test('无法使用省流版时回退到流畅版，保留自动偏好', async ({ page }) => {
   await page.route(/^https:/, route => route.abort());
   await page.addInitScript(() => {

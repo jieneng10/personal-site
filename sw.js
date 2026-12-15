@@ -1,5 +1,5 @@
 /** 只缓存当前站点清单中的公开资源。构建时替换缓存版本及清单。 */
-var CACHE_CORE = 'ps-core-v20';
+var CACHE_CORE = 'ps-core-v21';
 var CACHE_MEDIA = 'ps-media-v16';
 
 var ASSETS = [

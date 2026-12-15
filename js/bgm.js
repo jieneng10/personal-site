@@ -419,15 +419,21 @@ function selectTrack(track, index) {
   });
 }
 
-// 浏览器的网络类型未必反映本站速度。只参考有实际传输的内置壁纸，忽略缓存命中。
+// 首次点播时壁纸可能还没载完。只看本站确实走过网络的请求，忽略缓存和外站延迟。
 function slowConnection() {
   var connection = navigator.connection;
   if (connection?.saveData || /2g|3g/.test(connection?.effectiveType)) return true;
-  var origin = new URL('static/wallpapers/', document.baseURI).href;
-  return performance.getEntriesByType('resource').some(function(entry) {
-    return entry.name.startsWith(origin) && entry.transferSize > 0 && entry.encodedBodySize > 0 &&
-      entry.duration > 3000 && entry.encodedBodySize / entry.duration < 48;
-  });
+  const navigation = performance.getEntriesByType('navigation')[0];
+  if (navigation?.transferSize > 0 && navigation.responseStart - navigation.startTime > 2200) return true;
+  const base = new URL('./', document.baseURI).href;
+  let slowScripts = 0;
+  for (const entry of performance.getEntriesByType('resource')) {
+    if (!entry.name.startsWith(base) || !(entry.transferSize > 0 && entry.encodedBodySize > 0)) continue;
+    if (entry.name.startsWith(base + 'static/wallpapers/') &&
+        entry.duration > 3000 && entry.encodedBodySize / entry.duration < 48) return true;
+    if (entry.name.startsWith(base + 'js/') && entry.duration > 1500 && ++slowScripts >= 2) return true;
+  }
+  return false;
 }
 
 function trackSource(track) {
@@ -453,6 +459,8 @@ function updateAutoQuality() {
 
 function loadTrack(src, position) {
   clearTimeout(bufferingTimer);
+  // 用户已点播，允许浏览器在暂停和缓冲时继续准备后续音频。
+  bgmAudio.preload = 'auto';
   bgmAudio.src = src;
   updateAutoQuality();
   bgmAudio.load();

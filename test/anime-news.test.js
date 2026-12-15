@@ -103,6 +103,21 @@ describe('anime news', () => {
     expect(document.querySelector('[data-card-delete-news]')).toBeNull();
   });
 
+  it('retries a timed-out refresh once and keeps the last response if both attempts time out', async () => {
+    await news.initAnimeNews();
+    const timeout = new DOMException('timed out', 'TimeoutError');
+    fetchLocal.mockRejectedValueOnce(timeout).mockResolvedValueOnce(json([{ title: '重试成功' }]));
+    await news.refreshNews();
+    expect(titles()).toEqual(['重试成功']);
+    expect(fetchLocal).toHaveBeenLastCalledWith('data/anime-news.json', expect.objectContaining({ cache: 'no-store' }));
+    fetchLocal.mockRejectedValueOnce(timeout).mockRejectedValueOnce(timeout);
+    await news.refreshNews();
+    expect(fetchLocal).toHaveBeenCalledTimes(5);
+    expect(titles()).toEqual(['重试成功']);
+    expect(byId('btnNewsRefresh').disabled).toBe(false);
+    expect(byId('newsSyncStatus').dataset.state).toBe('error');
+  });
+
   it('retains previous items on failed refresh while applying a successful source', async () => {
     cloud.mockResolvedValueOnce({ data: [{ id: 1, title: '人工' }] });
     fetchLocal.mockResolvedValueOnce(json([{ title: '采集' }]));
