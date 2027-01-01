@@ -160,5 +160,14 @@
       "Jikan Top": 0,
       "Bilibili热门": 5
     }
+  },
+  {
+    "date": "2027-01-01",
+    "counts": {
+      "AniList Trending": 3,
+      "AniList Upcoming": 2,
+      "Jikan Top": 0,
+      "Bilibili热门": 5
+    }
   }
 ]
